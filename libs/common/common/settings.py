@@ -65,10 +65,23 @@ class Settings(BaseSettings):
     presigned_url_expiry_seconds: int = 3600
 
     # --- External APIs ---------------------------------------------------------------
-    anthropic_api_key: SecretStr = SecretStr("")
+    # LLM access goes through any OpenAI-compatible Chat Completions endpoint. The
+    # default is OpenRouter, which fronts many model vendors behind one API and one key,
+    # so switching models (or vendors) is a config change, not a code change.
+    llm_api_key: SecretStr = SecretStr("")
+    llm_base_url: str = "https://openrouter.ai/api/v1"
+    llm_model_fast: str = "nvidia/nemotron-3-ultra-550b-a55b"  # intelligence + copy agents
+    llm_model_smart: str = "nvidia/nemotron-3-ultra-550b-a55b"  # director, HTML authoring
+    # Nemotron 3 is a reasoning model: it "thinks" before answering, which costs output
+    # tokens and latency. Short marketing copy does not need much of it.
+    llm_reasoning: Literal["off", "low", "medium", "high"] = "low"
+    llm_temperature: float = 0.7
+    llm_timeout_seconds: float = 120.0
+    llm_max_attempts: int = 3  # per call, for 429/5xx/timeouts (exponential backoff)
+    # Pin a prompt version per agent, e.g. PROMPT_VERSIONS='{"copy_tweet": "v1"}'.
+    # Agents without an entry use their newest prompts/{agent}/v{N}.md file.
+    prompt_versions: dict[str, str] = Field(default_factory=dict)
     news_api_key: SecretStr = SecretStr("")
-    llm_model_fast: str = "claude-haiku-5-5"  # intelligence + copy agents
-    llm_model_smart: str = "claude-sonnet-5-5"  # creative director, HTML authoring
 
     # --- Pipeline behaviour ----------------------------------------------------------
     celery_queue: str = "campaigns"
@@ -76,6 +89,13 @@ class Settings(BaseSettings):
     intel_cache_ttl_seconds: int = 43200  # 12 hours
     render_scratch_dir: str = Field(default_factory=tempfile.gettempdir)
     ffmpeg_binary: str = "ffmpeg"
+    # Real rendering (MOCK_MODE=false); paths match docker/Dockerfile.worker.
+    hyperframes_binary: str = "hyperframes"
+    chrome_binary: str = "chrome-headless-shell"  # STATIC_POST screenshots
+    gsap_js_path: str = "/opt/vendor/gsap.min.js"
+    reel_seconds: int = 10
+    reel_quality: Literal["draft", "standard", "high"] = "standard"
+    render_timeout_seconds: int = 300
     schedule_check_interval_seconds: int = 900  # Celery Beat: schedule_due_campaigns
 
     # --- Mock-mode knobs (only used when MOCK_MODE=true) ------------------------------
@@ -124,8 +144,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _check_required_secrets(self) -> Settings:
         missing: list[str] = []
-        if not self.mock_mode and not self.anthropic_api_key.get_secret_value():
-            missing.append("ANTHROPIC_API_KEY (required when MOCK_MODE=false)")
+        if not self.mock_mode and not self.llm_api_key.get_secret_value():
+            missing.append("LLM_API_KEY (required when MOCK_MODE=false)")
         if self.app_env in ("staging", "prod"):
             for name in ("postgres_password", "minio_root_user", "minio_root_password"):
                 if not getattr(self, name).get_secret_value():

@@ -65,15 +65,18 @@ Dev A's track is heavier in Phases 1–2, so:
 
 ### Developer A Tasks
 1. **Real LLM Agents (in order TWEET → STATIC_POST → REEL):**
+   * ✅ **DONE — all agents real (OpenRouter, Nemotron 3 Ultra):** `worker/llm/` (OpenAI-compatible client, retries, Pydantic structured output + repair, cost), `worker/prompts/{agent}/v1.md`, NewsTrend (Open-Meteo + NewsAPI + LLM safety filter), CreativeDirector, CopyTweet, StaticPost (LLM HTML → headless Chrome PNG, reusing the image's `chrome-headless-shell` instead of Playwright), Reel (LLM HTML/GSAP → HyperFrames lint + render). Tests: `tests/test_llm.py`, `tests/test_render.py`, real-mode cases in `tests/test_agents.py`.
    * Connect agents to the LLM API (key read from environment, injected by Vault in K8s). Use structured output (Pydantic-validated JSON) for intelligence agents and `CreativeDirectorAgent`.
    * Move all prompts into `prompts/{agent}/v{N}.md`; record prompt version + token usage/cost/latency in `llm_usage` and in logs.
    * `CopyTweetAgent` first, then `StaticPostAgent` (LLM-authored HTML → PNG via Playwright/Chromium).
    * `ReelProductionAgent` last: LLM authors HTML/CSS/GSAP scenes using shop brand colors + internally-signed presigned product image URLs, render via HyperFrames to `/tmp/{campaign_id}/`, push to MinIO. QA Critic verifies render success and retries with feedback.
 2. **Build Lightweight Review Dashboard (`services/frontend`, React + Vite):**
+   * ✅ **DONE:** Shop setup (create/edit, colours, schedule, product upload) and Proofs review queue (true-shape previews, inline caption edit, Approve & publish / Reject with note, polling). API: `GET /shops`, `PATCH /shops/{id}`, `GET /shops/{id}/campaigns`, `PATCH /campaigns/{id}`, `POST /campaigns/{id}/approve|reject|publish` (state machine, row locks), migration `0002` (review fields).
    * **Shop Setup Page:** Enter shop details, colors, schedule frequency (`Daily`, `2x/week`, `3x/week`), and upload product photos.
    * **Review & Approve Queue:** Preview rendered MP4 Reels (`<video>` player) and static posts, edit generated captions inline, and click **Approve & Publish**. Shows `QUEUED`/`PROCESSING`/`FAILED` states via polling.
    * All API calls use the relative `/api/v1` path (no hard-coded host, no CORS).
 3. **Write Automated Pytest Suite (`tests/`) + LLM Eval Runner (`evals/`):**
+   * ✅ **DONE:** 124 pytest tests (API, DB, agents incl. QA retry/FAILED paths in mock and real-LLM modes, LLM client, renderers, evals). `evals/run_evals.py` + `evals/golden_set.json` (9 cases): QA pass rate gate, rubric score, cost/latency/tokens per prompt version, JSON report, exit 0/1/2.
    * `test_api.py`: Tests `/healthz`, `/readyz`, shop creation, asset upload, and campaign queuing.
    * `test_agents.py`: Tests full LangGraph execution, QA retry loop, and `FAILED` path under `MOCK_MODE=true`.
    * `evals/run_evals.py`: Runs the golden-set inputs through the pipeline and exits non-zero if QA pass rate falls below threshold (used as the Jenkins eval gate).

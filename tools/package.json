@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Local copy of the GSAP build the worker image vendors (keep the same version as docker/Dockerfile.worker)",
+  "dependencies": {
+    "gsap": "3.12.5"
+  }
+}

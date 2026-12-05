@@ -29,6 +29,7 @@ from common.schemas import (
 from common.settings import get_settings
 from worker.celery_app import celery_app
 from worker.graph import get_pipeline
+from worker.llm import LLMTransientError
 
 log = get_logger(__name__)
 
@@ -39,7 +40,8 @@ RUNNABLE = (CampaignStatus.QUEUED, CampaignStatus.PROCESSING)
 
 # Infrastructure errors that are usually temporary (Postgres restarting, a network blip).
 # The task is retried with exponential backoff instead of failing the campaign.
-TRANSIENT_ERRORS = (OperationalError, RedisConnectionError)
+# An LLM rate limit or outage is like a DB outage: retry the task later, don't fail it.
+TRANSIENT_ERRORS = (OperationalError, RedisConnectionError, LLMTransientError)
 
 
 class CampaignTask(Task):

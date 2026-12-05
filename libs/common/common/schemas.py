@@ -42,6 +42,17 @@ class ScheduleFrequency(StrEnum):
     THRICE_WEEKLY = "THRICE_WEEKLY"
 
 
+# --- Platform limits (used by the worker's QA critic and the API's edit endpoint) -----------
+
+TWEET_LIMIT = 280  # X counts the text plus the hashtags
+CAPTION_LIMIT = 2200  # Instagram
+
+
+def tweet_length(text: str, hashtags: list[str]) -> int:
+    """What X counts: the text, a space, then the hashtags separated by spaces."""
+    return len(text) + (1 + len(" ".join(hashtags)) if hashtags else 0)
+
+
 # --- Per-layer outputs ------------------------------------------------------------------
 
 
@@ -86,6 +97,8 @@ class LLMUsage(TypedDict):
     output_tokens: int
     cost_usd: float
     duration_ms: int
+    model: NotRequired[str]  # absent for mock-mode records
+    reasoning_tokens: NotRequired[int]  # "thinking" tokens, included in output_tokens
 
 
 # --- The state passed between LangGraph nodes --------------------------------------------
@@ -142,6 +155,19 @@ class ShopCreate(BaseModel):
     schedule_frequency: ScheduleFrequency = ScheduleFrequency.DAILY
 
 
+class ShopUpdate(BaseModel):
+    """PATCH body: only the fields sent are changed (`model_dump(exclude_unset=True)`)."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    category: str | None = Field(default=None, min_length=1, max_length=60)
+    city: str | None = Field(default=None, min_length=1, max_length=80)
+    brand_primary_color: HexColor | None = None
+    brand_secondary_color: HexColor | None = None
+    brand_font: str | None = Field(default=None, max_length=60)
+    tone: str | None = Field(default=None, max_length=60)
+    schedule_frequency: ScheduleFrequency | None = None
+
+
 class AssetResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -181,6 +207,19 @@ class CampaignQueuedResponse(BaseModel):
     status: CampaignStatus
 
 
+class CampaignUpdate(BaseModel):
+    """Reviewer edits before approval. Only the fields sent are changed."""
+
+    caption: str | None = Field(default=None, min_length=1, max_length=CAPTION_LIMIT)
+    hashtags: list[Annotated[str, Field(pattern=r"^#\w+$", max_length=60)]] | None = Field(
+        default=None, max_length=10
+    )
+
+
+class CampaignReviewRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=500)
+
+
 class CampaignResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -197,5 +236,9 @@ class CampaignResponse(BaseModel):
     retry_count: int
     error_message: str | None
     scheduled_for: datetime | None
+    review_note: str | None = None
+    reviewed_at: datetime | None = None
+    published_at: datetime | None = None
     created_at: datetime
+    updated_at: datetime | None = None
     updated_at: datetime
