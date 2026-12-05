@@ -25,7 +25,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from common.schemas import CampaignState
+from common.schemas import TWEET_LIMIT, CampaignState, tweet_length
 from common.settings import get_settings
 from common.storage import get_storage, output_key
 from worker import llm
@@ -34,13 +34,7 @@ from worker.agents.creative import Hashtag, as_json, revision_notes
 from worker.renderers import html_media
 from worker.renderers.mock_media import render_mock_post, render_mock_reel
 
-TWEET_LIMIT = 280
 TWEET_PROMPT = "copy_tweet"
-
-
-def tweet_length(text: str, hashtags: list[str]) -> int:
-    """What X counts: the text, a space, then the hashtags separated by spaces."""
-    return len(text) + (1 + len(" ".join(hashtags)) if hashtags else 0)
 
 
 class TweetOut(BaseModel):

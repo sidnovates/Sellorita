@@ -156,6 +156,10 @@ class Campaign(TimestampMixin, Base):
     )
     # SCHEDULED campaigns: the slot Celery Beat created them for. None for MANUAL.
     scheduled_for: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Human review (dashboard): the reviewer's note and when each decision happened.
+    review_note: Mapped[str | None] = mapped_column(Text)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

@@ -1,4 +1,4 @@
-"""Shop profile and product photo upload endpoints."""
+"""Shop profile, product photo upload, and the shop's campaign list (review queue)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,21 @@ import asyncio
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.deps import DbSession, StorageDep
 from common.logger import bind_context, get_logger
-from common.models import ProductOffer, Shop
-from common.schemas import AssetResponse, ShopCreate, ShopResponse
+from common.models import Campaign, ProductOffer, Shop
+from common.schemas import (
+    AssetResponse,
+    CampaignResponse,
+    CampaignStatus,
+    ShopCreate,
+    ShopResponse,
+    ShopUpdate,
+)
 from common.storage import Storage, product_image_key
 
 router = APIRouter(prefix="/shops", tags=["shops"])
@@ -60,6 +67,65 @@ async def create_shop(body: ShopCreate, session: DbSession) -> ShopResponse:
     bind_context(shop_id=str(shop.id))
     log.info("shop_created", city=shop.city, category=shop.category)
     return ShopResponse.model_validate(shop)
+
+
+@router.get("")
+async def list_shops(session: DbSession, storage: StorageDep) -> list[ShopResponse]:
+    """All shops, newest first (the dashboard's shop picker).
+
+    selectinload fetches every shop's products in ONE extra query (`WHERE shop_id IN
+    (...)`). Without it, reading `shop.products` would lazy-load per shop (the N+1
+    problem), which async SQLAlchemy refuses to do implicitly anyway (MissingGreenlet).
+    """
+    shops = await session.scalars(
+        select(Shop).options(selectinload(Shop.products)).order_by(Shop.created_at.desc())
+    )
+    responses = []
+    for shop in shops:
+        response = ShopResponse.model_validate(shop)
+        response.products = [asset_response(p, storage) for p in shop.products]
+        responses.append(response)
+    return responses
+
+
+@router.patch("/{shop_id}")
+async def update_shop(
+    shop_id: uuid.UUID, body: ShopUpdate, session: DbSession, storage: StorageDep
+) -> ShopResponse:
+    shop = await get_shop_or_404(session, shop_id)
+    # exclude_unset: a field the client did not send stays as it is (PATCH semantics),
+    # while an explicit value replaces it.
+    changes = body.model_dump(exclude_unset=True, exclude_none=True)
+    for field, value in changes.items():
+        setattr(shop, field, value)
+    await session.commit()
+    bind_context(shop_id=str(shop_id))
+    log.info("shop_updated", fields=sorted(changes))
+    return await get_shop(shop_id, session, storage)
+
+
+@router.get("/{shop_id}/campaigns")
+async def list_shop_campaigns(
+    shop_id: uuid.UUID,
+    session: DbSession,
+    storage: StorageDep,
+    status_filter: Annotated[
+        list[CampaignStatus] | None, Query(alias="status", description="Repeat to OR")
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[CampaignResponse]:
+    """The review queue: newest first. `?status=PENDING_REVIEW&status=FAILED` filters;
+    served by the (shop_id, status) index."""
+    from app.routers.campaigns import campaign_response  # avoids a circular import
+
+    if await session.get(Shop, shop_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Shop {shop_id} not found")
+    query = select(Campaign).where(Campaign.shop_id == shop_id)
+    if status_filter:
+        query = query.where(Campaign.status.in_(status_filter))
+    query = query.order_by(Campaign.created_at.desc(), Campaign.id).limit(limit).offset(offset)
+    return [campaign_response(c, storage) for c in await session.scalars(query)]
 
 
 @router.get("/{shop_id}")

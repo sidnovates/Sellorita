@@ -71,6 +71,7 @@ Dev A's track is heavier in Phases 1–2, so:
    * `CopyTweetAgent` first, then `StaticPostAgent` (LLM-authored HTML → PNG via Playwright/Chromium).
    * `ReelProductionAgent` last: LLM authors HTML/CSS/GSAP scenes using shop brand colors + internally-signed presigned product image URLs, render via HyperFrames to `/tmp/{campaign_id}/`, push to MinIO. QA Critic verifies render success and retries with feedback.
 2. **Build Lightweight Review Dashboard (`services/frontend`, React + Vite):**
+   * ✅ **DONE:** Shop setup (create/edit, colours, schedule, product upload) and Proofs review queue (true-shape previews, inline caption edit, Approve & publish / Reject with note, polling). API: `GET /shops`, `PATCH /shops/{id}`, `GET /shops/{id}/campaigns`, `PATCH /campaigns/{id}`, `POST /campaigns/{id}/approve|reject|publish` (state machine, row locks), migration `0002` (review fields).
    * **Shop Setup Page:** Enter shop details, colors, schedule frequency (`Daily`, `2x/week`, `3x/week`), and upload product photos.
    * **Review & Approve Queue:** Preview rendered MP4 Reels (`<video>` player) and static posts, edit generated captions inline, and click **Approve & Publish**. Shows `QUEUED`/`PROCESSING`/`FAILED` states via polling.
    * All API calls use the relative `/api/v1` path (no hard-coded host, no CORS).

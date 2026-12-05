@@ -71,6 +71,33 @@ database and `sellorita-test` bucket (see `tests/conftest.py`), and skip with a 
 service is unreachable. Pipeline tests run Celery tasks in-process (`.apply()`), so no worker is
 needed. They write the intelligence cache to Redis DB 15, not the dev DB 2. FFmpeg must be on `PATH`.
 
+### Review dashboard (services/frontend)
+
+React + Vite + TypeScript. With the API on :8000:
+
+```bash
+cd services/frontend
+npm install
+npm run dev          # http://localhost:5173, proxies /api to http://localhost:8000
+npm run build        # typecheck + production build into dist/
+```
+
+* **Shop** page: create/edit the shop (colours, font, tone, schedule) and upload product photos.
+* **Proofs** page: start a Reel/Post/Tweet, watch it move through *In the works* (polled every
+  3 s while anything is in flight), then edit the caption inline and **Approve & publish** or
+  **Reject** with a note. Approved drafts get a PUBLISHED stamp; publishing is simulated
+  (status + `published_at`), no social network is called.
+* The app only calls the relative `/api/v1` path, so the browser sees one origin (no CORS).
+  Media plays straight from MinIO via presigned URLs (`MINIO_PUBLIC_ENDPOINT`).
+
+Review API: `GET /shops/{id}/campaigns?status=...`, `PATCH /campaigns/{id}`,
+`POST /campaigns/{id}/approve|reject|publish` (409 on an invalid status change; rows are locked
+with `SELECT ... FOR UPDATE` so two reviewers cannot both win).
+
+For real-mode media on Windows, `tools/` pins GSAP (`npm install --prefix tools`); point
+`GSAP_JS_PATH` at `tools/node_modules/gsap/dist/gsap.min.js` and `CHROME_BINARY` at the
+`chrome-headless-shell` that `hyperframes browser ensure` downloads.
+
 ### Changing the database schema
 
 Edit `libs/common/common/models.py`, then generate and review a migration:
@@ -112,6 +139,10 @@ and migrations drift apart.
   `api.open-meteo.com`, `geocoding-api.open-meteo.com` and `newsapi.org`. Nothing else: the
   renderer runs LLM-written HTML, and denying other egress is the last line of defence.
 * **Secrets from Vault:** `LLM_API_KEY` (replaces `ANTHROPIC_API_KEY`) and `NEWS_API_KEY`.
+* **Frontend image:** multi-stage build. Stage 1 `node:22-alpine`: `npm ci && npm run build` in
+  `services/frontend`; stage 2 `nginx:alpine` serving `dist/` with the existing `docker/nginx.conf`
+  (`try_files ... /index.html` and `/api/` proxied to the API). Fix line 16 of `nginx.conf`: the
+  `//send ip...` comment is not valid nginx syntax (use `#`).
 * **KEDA:** tasks land in the Redis list `campaigns` on DB 0 (`LLEN campaigns` = queue length).
 * **Presigned URLs through the ingress:** route `/sellorita-media/` to MinIO with the path and `Host`
   unchanged, and set `MINIO_PUBLIC_ENDPOINT` to the ingress origin (see DESIGN.md 4.2).

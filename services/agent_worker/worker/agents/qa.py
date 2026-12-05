@@ -14,13 +14,17 @@ The critic only *judges*; the graph's router decides retry vs. fail (see graph/b
 
 from __future__ import annotations
 
-from common.schemas import CampaignFormat, CampaignState
+from common.schemas import (
+    CAPTION_LIMIT,
+    TWEET_LIMIT,
+    CampaignFormat,
+    CampaignState,
+    tweet_length,
+)
 from common.settings import get_settings
 from common.storage import get_storage
 from worker.agents.base import agent_node
-from worker.agents.production import TWEET_LIMIT, tweet_length
 
-CAPTION_LIMIT = 2200  # Instagram
 EXPECTED_TYPES = {CampaignFormat.REEL: "video/mp4", CampaignFormat.STATIC_POST: "image/png"}
 
 
