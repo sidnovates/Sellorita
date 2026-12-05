@@ -1,0 +1,59 @@
+{
+  "description": "Fixed eval inputs: one shop per case, three cases per format. Change the set deliberately (it is the baseline that prompt versions are compared on).",
+  "cases": [
+    {
+      "id": "cafe-bengaluru-tweet",
+      "format": "TWEET",
+      "shop": {"name": "Chai Corner", "category": "cafe", "city": "Bengaluru", "brand_primary_color": "#7B3F00", "brand_secondary_color": "#F5DEB3", "tone": "warm, friendly"},
+      "product": {"title": "Masala chai", "discount_text": "20% off"}
+    },
+    {
+      "id": "bakery-pune-tweet",
+      "format": "TWEET",
+      "shop": {"name": "Rise & Bake", "category": "bakery", "city": "Pune", "brand_primary_color": "#1E4D5C", "brand_secondary_color": "#F2C14E", "tone": "cheerful"},
+      "product": {"title": "Cinnamon bun", "discount_text": "2 for 1 before 10am"}
+    },
+    {
+      "id": "bookstore-kolkata-tweet",
+      "format": "TWEET",
+      "shop": {"name": "Page Turners", "category": "bookstore", "city": "Kolkata", "brand_primary_color": "#2F3E46", "brand_secondary_color": "#CAD2C5", "tone": "thoughtful, literary"},
+      "product": {"title": "Bengali classics set", "discount_text": "15% off"}
+    },
+    {
+      "id": "sweets-jaipur-post",
+      "format": "STATIC_POST",
+      "shop": {"name": "Ghewar House", "category": "sweet shop", "city": "Jaipur", "brand_primary_color": "#9B2226", "brand_secondary_color": "#EE9B00", "tone": "festive"},
+      "product": {"title": "Malai ghewar", "discount_text": "Free box with 1 kg"}
+    },
+    {
+      "id": "florist-chennai-post",
+      "format": "STATIC_POST",
+      "shop": {"name": "Malli Florals", "category": "florist", "city": "Chennai", "brand_primary_color": "#FFFFFF", "brand_secondary_color": "#2D6A4F", "tone": "gentle"},
+      "product": {"title": "Jasmine garland", "discount_text": null}
+    },
+    {
+      "id": "gym-hyderabad-post",
+      "format": "STATIC_POST",
+      "shop": {"name": "Iron Paradise Gym", "category": "gym", "city": "Hyderabad", "brand_primary_color": "#111111", "brand_secondary_color": "#E63946", "tone": "energetic, motivating"},
+      "product": {"title": "3-month membership", "discount_text": "30% off for students"}
+    },
+    {
+      "id": "icecream-kochi-reel",
+      "format": "REEL",
+      "shop": {"name": "Scoop Street", "category": "ice cream parlour", "city": "Kochi", "brand_primary_color": "#FFAFCC", "brand_secondary_color": "#3A0CA3", "tone": "playful"},
+      "product": {"title": "Tender coconut scoop", "discount_text": "Buy 2 get 1"}
+    },
+    {
+      "id": "tailor-ahmedabad-reel",
+      "format": "REEL",
+      "shop": {"name": "Silai Studio", "category": "tailor", "city": "Ahmedabad", "brand_primary_color": "#264653", "brand_secondary_color": "#E9C46A", "tone": "elegant"},
+      "product": {"title": "Custom kurta stitching", "discount_text": "Ready in 48 hours"}
+    },
+    {
+      "id": "salon-mumbai-reel",
+      "format": "REEL",
+      "shop": {"name": "Glow Up Salon", "category": "salon", "city": "Mumbai", "brand_primary_color": "#5A189A", "brand_secondary_color": "#FFD6FF", "tone": "confident, upbeat"},
+      "product": {"title": "Bridal makeup trial", "discount_text": "Free with any package"}
+    }
+  ]
+}

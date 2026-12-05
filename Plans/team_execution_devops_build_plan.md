@@ -76,6 +76,7 @@ Dev A's track is heavier in Phases 1–2, so:
    * **Review & Approve Queue:** Preview rendered MP4 Reels (`<video>` player) and static posts, edit generated captions inline, and click **Approve & Publish**. Shows `QUEUED`/`PROCESSING`/`FAILED` states via polling.
    * All API calls use the relative `/api/v1` path (no hard-coded host, no CORS).
 3. **Write Automated Pytest Suite (`tests/`) + LLM Eval Runner (`evals/`):**
+   * ✅ **DONE:** 124 pytest tests (API, DB, agents incl. QA retry/FAILED paths in mock and real-LLM modes, LLM client, renderers, evals). `evals/run_evals.py` + `evals/golden_set.json` (9 cases): QA pass rate gate, rubric score, cost/latency/tokens per prompt version, JSON report, exit 0/1/2.
    * `test_api.py`: Tests `/healthz`, `/readyz`, shop creation, asset upload, and campaign queuing.
    * `test_agents.py`: Tests full LangGraph execution, QA retry loop, and `FAILED` path under `MOCK_MODE=true`.
    * `evals/run_evals.py`: Runs the golden-set inputs through the pipeline and exits non-zero if QA pass rate falls below threshold (used as the Jenkins eval gate).

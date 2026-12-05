@@ -98,6 +98,24 @@ For real-mode media on Windows, `tools/` pins GSAP (`npm install --prefix tools`
 `GSAP_JS_PATH` at `tools/node_modules/gsap/dist/gsap.min.js` and `CHROME_BINARY` at the
 `chrome-headless-shell` that `hyperframes browser ensure` downloads.
 
+### LLM evals (evals/)
+
+`evals/run_evals.py` puts the fixed golden set (`evals/golden_set.json`, 9 shops, 3 per
+format) through the real pipeline in-process and reports, per case and per format: QA pass rate
+(reached `PENDING_REVIEW`), a rubric score (brand and product/offer mentioned, clean hashtags,
+platform length, media present), retries, latency, tokens and cost, plus the prompt versions used.
+Each case gets a temporary shop that is deleted afterwards; a JSON report lands in `evals/reports/`.
+
+```bash
+python evals/run_evals.py                         # gate: QA pass rate >= 80%
+python evals/run_evals.py --formats TWEET --threshold 0.9 --min-score 0.8
+python evals/run_evals.py --cases cafe-bengaluru-tweet --keep --verbose
+```
+
+Exit code 0 = gate passed, 1 = quality below threshold, 2 = could not run. With
+`MOCK_MODE=true` it is a seconds-long plumbing check (CI); with `MOCK_MODE=false` it measures the
+real prompts and model, so compare reports before and after changing a prompt version.
+
 ### Changing the database schema
 
 Edit `libs/common/common/models.py`, then generate and review a migration:
@@ -143,6 +161,10 @@ and migrations drift apart.
   `services/frontend`; stage 2 `nginx:alpine` serving `dist/` with the existing `docker/nginx.conf`
   (`try_files ... /index.html` and `/api/` proxied to the API). Fix line 16 of `nginx.conf`: the
   `//send ip...` comment is not valid nginx syntax (use `#`).
+* **Jenkins eval gate:** after the unit tests, run `python evals/run_evals.py` in the test
+  environment (same image and env vars as the worker, plus the repo's `evals/` folder) and fail
+  the stage on a non-zero exit; archive `evals/reports/*.json`. In CI with `MOCK_MODE=true` it
+  takes seconds and costs nothing; a nightly job with `MOCK_MODE=false` measures the real model.
 * **KEDA:** tasks land in the Redis list `campaigns` on DB 0 (`LLEN campaigns` = queue length).
 * **Presigned URLs through the ingress:** route `/sellorita-media/` to MinIO with the path and `Host`
   unchanged, and set `MINIO_PUBLIC_ENDPOINT` to the ingress origin (see DESIGN.md 4.2).
