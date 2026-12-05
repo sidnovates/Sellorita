@@ -59,5 +59,5 @@ RUN useradd --create-home --uid 10001 worker && chown -R worker:worker /app
 USER worker
 ENV HOME=/home/worker
 
-# Default command: runs the celery worker once configured, or python worker module
-CMD ["celery", "-A", "worker", "worker", "--loglevel=info"]
+# Default command: run Celery worker listening on the 'campaigns' queue
+CMD ["celery", "-A", "worker.celery_app", "worker", "-Q", "campaigns", "--concurrency=1", "--loglevel=info"]
