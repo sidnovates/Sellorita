@@ -227,7 +227,7 @@
       POSTGRES_PASSWORD="{{ vault_secrets.POSTGRES_PASSWORD }}" \
       MINIO_ROOT_USER="{{ vault_secrets.MINIO_ROOT_USER }}" \
       MINIO_ROOT_PASSWORD="{{ vault_secrets.MINIO_ROOT_PASSWORD }}" \
-      ANTHROPIC_API_KEY="{{ vault_secrets.ANTHROPIC_API_KEY }}" \
+      LLM_API_KEY="{{ vault_secrets.LLM_API_KEY }}" \
       NEWS_API_KEY="{{ vault_secrets.NEWS_API_KEY }}"
   changed_when: true
   no_log: true
