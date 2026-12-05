@@ -77,6 +77,10 @@ def agent_node(
                 else:
                     log.warning("agent_node_error", agent_name=agent_name, error=repr(exc))
                     update, status = {"error": f"{agent_name}: {exc}"}, "ERROR"
+                    # An LLM call may have succeeded before the failure (e.g. the render
+                    # failed): its usage rides on the exception so the cost is not lost.
+                    if getattr(exc, "usage", None):
+                        update[USAGE] = exc.usage
 
             duration_ms = round((time.perf_counter() - start) * 1000)
             usage = update.pop(USAGE, None)
@@ -90,6 +94,9 @@ def agent_node(
                     "cost_usd": usage.get("cost_usd", 0.0),
                     "duration_ms": duration_ms,
                 }
+                for optional in ("model", "reasoning_tokens"):
+                    if optional in usage:
+                        record[optional] = usage[optional]
                 update["llm_usage"] = [record]  # appended by the reducer, not replaced
                 fields = {k: v for k, v in record.items() if k not in ("agent", "duration_ms")}
 

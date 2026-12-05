@@ -209,6 +209,168 @@ def test_get_unknown_campaign_is_404(client):
     assert client.get(f"/api/v1/campaigns/{uuid.uuid4()}").status_code == 404
 
 
+# --- Shops: list and update ---------------------------------------------------------------------
+
+
+def test_list_shops_newest_first(client):
+    first = create_shop(client, name="First")
+    second = create_shop(client, name="Second")
+    names = [s["name"] for s in client.get("/api/v1/shops").json()]
+    assert names == ["Second", "First"]
+    assert {first["id"], second["id"]} == {s["id"] for s in client.get("/api/v1/shops").json()}
+
+
+def test_patch_shop_changes_only_sent_fields(client):
+    shop = create_shop(client)
+    changes = {"tone": "playful", "brand_secondary_color": "#112233"}
+    response = client.patch(f"/api/v1/shops/{shop['id']}", json=changes)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["tone"] == "playful" and body["brand_secondary_color"] == "#112233"
+    assert body["name"] == "Chai Corner" and body["schedule_frequency"] == "TWICE_WEEKLY"
+    bad = client.patch(f"/api/v1/shops/{shop['id']}", json={"brand_primary_color": "red"})
+    assert bad.status_code == 422
+    assert client.patch(f"/api/v1/shops/{uuid.uuid4()}", json={}).status_code == 404
+
+
+# --- Review queue -------------------------------------------------------------------------------
+
+
+def make_campaign(shop_id: str, status: CampaignStatus, fmt: str = "TWEET", **fields) -> str:
+    """A campaign row as the worker would leave it (no pipeline needed). Each one is its
+    own transaction, so created_at (the transaction's now()) increases call by call."""
+    from common.db import session_scope
+    from common.models import Campaign
+
+    defaults = {"caption": "Diwali chai at Chai Corner!", "hashtags": ["#Diwali"]}
+    with session_scope() as session:
+        campaign = Campaign(id=uuid.uuid4(), shop_id=uuid.UUID(shop_id), format=fmt,
+                            status=status, **(defaults | fields))  # fmt: skip
+        session.add(campaign)
+    return str(campaign.id)
+
+
+def test_shop_campaigns_filter_by_status_newest_first(client, test_bucket):
+    shop = create_shop(client)["id"]
+    other = create_shop(client, name="Other")["id"]
+    failed = make_campaign(shop, CampaignStatus.FAILED)
+    draft = make_campaign(shop, CampaignStatus.PENDING_REVIEW)
+    test_bucket.upload_bytes("out/reel.mp4", b"mp4", "video/mp4")
+    reel = make_campaign(shop, CampaignStatus.PENDING_REVIEW, "REEL",
+                         minio_output_key="out/reel.mp4")  # fmt: skip
+    make_campaign(other, CampaignStatus.PENDING_REVIEW)  # another shop's: never listed
+
+    url = f"/api/v1/shops/{shop}/campaigns"
+    assert [c["id"] for c in client.get(url).json()] == [reel, draft, failed]
+    queue = client.get(url, params={"status": "PENDING_REVIEW"}).json()
+    assert [c["id"] for c in queue] == [reel, draft]
+    assert httpx.get(queue[0]["media_url"]).content == b"mp4"  # presigned, playable
+    both = client.get(url, params=[("status", "FAILED"), ("status", "PENDING_REVIEW")]).json()
+    assert len(both) == 3
+    assert [c["id"] for c in client.get(url, params={"limit": 1, "offset": 1}).json()] == [draft]
+    assert client.get(url, params={"status": "NOPE"}).status_code == 422
+    assert client.get(f"/api/v1/shops/{uuid.uuid4()}/campaigns").status_code == 404
+
+
+def test_reviewer_can_edit_a_draft(client):
+    shop = create_shop(client)["id"]
+    draft = make_campaign(shop, CampaignStatus.PENDING_REVIEW)
+    response = client.patch(f"/api/v1/campaigns/{draft}",
+                            json={"caption": "Hot chai at Chai Corner!"})  # fmt: skip
+    assert response.status_code == 200
+    assert response.json()["caption"] == "Hot chai at Chai Corner!"
+    assert response.json()["hashtags"] == ["#Diwali"]  # not sent, so unchanged
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({"caption": "x" * 280}, 422),  # 280 + " #Diwali" is over the tweet limit
+        ({"hashtags": ["no hash"]}, 422),
+        ({"caption": ""}, 422),
+    ],
+)
+def test_edit_validation(client, body, code):
+    draft = make_campaign(create_shop(client)["id"], CampaignStatus.PENDING_REVIEW)
+    assert client.patch(f"/api/v1/campaigns/{draft}", json=body).status_code == code
+
+
+def test_only_drafts_are_editable(client):
+    approved = make_campaign(create_shop(client)["id"], CampaignStatus.APPROVED)
+    response = client.patch(f"/api/v1/campaigns/{approved}", json={"caption": "Changed"})
+    assert response.status_code == 409
+    assert "PENDING_REVIEW" in response.json()["detail"]
+
+
+def test_approve_then_publish(client):
+    draft = make_campaign(create_shop(client)["id"], CampaignStatus.PENDING_REVIEW)
+    approved = client.post(f"/api/v1/campaigns/{draft}/approve", json={"note": "Looks great"})
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "APPROVED"
+    assert approved.json()["review_note"] == "Looks great" and approved.json()["reviewed_at"]
+
+    published = client.post(f"/api/v1/campaigns/{draft}/publish")
+    assert published.json()["status"] == "PUBLISHED" and published.json()["published_at"]
+    assert client.post(f"/api/v1/campaigns/{draft}/publish").status_code == 409  # only once
+
+
+def test_reject_without_body_and_from_approved(client):
+    shop = create_shop(client)["id"]
+    draft = make_campaign(shop, CampaignStatus.PENDING_REVIEW)
+    assert client.post(f"/api/v1/campaigns/{draft}/reject").json()["status"] == "REJECTED"
+    approved = make_campaign(shop, CampaignStatus.APPROVED)
+    rejected = client.post(f"/api/v1/campaigns/{approved}/reject", json={"note": "Wrong offer"})
+    assert rejected.json()["review_note"] == "Wrong offer"
+
+
+@pytest.mark.parametrize(
+    ("status", "action"),
+    [
+        (CampaignStatus.FAILED, "approve"),
+        (CampaignStatus.PROCESSING, "approve"),
+        (CampaignStatus.PENDING_REVIEW, "publish"),
+        (CampaignStatus.REJECTED, "approve"),
+        (CampaignStatus.PUBLISHED, "reject"),
+    ],
+)
+def test_illegal_transitions_are_409(client, status, action):
+    campaign = make_campaign(create_shop(client)["id"], status)
+    response = client.post(f"/api/v1/campaigns/{campaign}/{action}")
+    assert response.status_code == 409
+    assert f"Cannot {action}" in response.json()["detail"]
+
+
+def test_review_unknown_campaign_is_404(client):
+    assert client.post(f"/api/v1/campaigns/{uuid.uuid4()}/approve").status_code == 404
+
+
+def test_concurrent_reviews_are_serialized(client):
+    """Two reviewers approve one draft at the same instant. Without the row lock both
+    would read PENDING_REVIEW and both succeed (the later note silently overwriting the
+    earlier). FOR UPDATE makes the second wait, then see APPROVED and get a 409."""
+    import asyncio
+
+    from common.db import reset_engines
+
+    shop = create_shop(client)["id"]
+    draft = make_campaign(shop, CampaignStatus.PENDING_REVIEW)
+
+    async def both() -> list[int]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            responses = await asyncio.gather(
+                c.post(f"/api/v1/campaigns/{draft}/approve", json={"note": "first"}),
+                c.post(f"/api/v1/campaigns/{draft}/approve", json={"note": "second"}),
+            )
+        return sorted(r.status_code for r in responses)
+
+    reset_engines()  # a fresh async pool for this event loop
+    try:
+        assert asyncio.run(both()) == [200, 409]
+    finally:
+        reset_engines()
+
+
 # --- Logging -----------------------------------------------------------------------------------
 
 

@@ -248,6 +248,6 @@ Every log line emitted to `stdout` by FastAPI and Celery **must** be valid JSON 
 
 ### 6.3 Secrets Management (HashiCorp Vault)
 * **Vault Path:** `secret/data/sellorita/prod`
-* **Keys Stored:** `POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `ANTHROPIC_API_KEY`, `NEWS_API_KEY`.
+* **Keys Stored:** `POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `LLM_API_KEY` (OpenRouter), `NEWS_API_KEY`.
 * Delivery: Vault Agent Injector renders secrets into the pod, exported as environment variables. Application code has **no Vault client**.
 * No plaintext passwords or API keys may be committed to Git. Local development uses `.env.example` copied to gitignored `.env`.

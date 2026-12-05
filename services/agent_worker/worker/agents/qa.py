@@ -5,7 +5,8 @@ Deterministic checks (always run, also in Phase 2):
 * REEL/STATIC_POST: the object exists in MinIO, is non-empty and has the right type;
 * the caption is within the platform limit, names the brand, and contains the CTA.
 
-In Phase 2 an LLM review (tone, brand fit, safety) is added on top. In mock mode,
+In real mode, render problems (HyperFrames lint errors, Chrome failures) arrive here
+via `state["error"]` and go back to the agents as feedback. In mock mode,
 MOCK_QA_FAILURES=N makes the first N attempts fail, to exercise the retry loop.
 
 The critic only *judges*; the graph's router decides retry vs. fail (see graph/builder.py).
@@ -13,13 +14,17 @@ The critic only *judges*; the graph's router decides retry vs. fail (see graph/b
 
 from __future__ import annotations
 
-from common.schemas import CampaignFormat, CampaignState
+from common.schemas import (
+    CAPTION_LIMIT,
+    TWEET_LIMIT,
+    CampaignFormat,
+    CampaignState,
+    tweet_length,
+)
 from common.settings import get_settings
 from common.storage import get_storage
 from worker.agents.base import agent_node
-from worker.agents.production import TWEET_LIMIT
 
-CAPTION_LIMIT = 2200  # Instagram
 EXPECTED_TYPES = {CampaignFormat.REEL: "video/mp4", CampaignFormat.STATIC_POST: "image/png"}
 
 
@@ -43,7 +48,7 @@ def find_problems(state: CampaignState) -> list[str]:
     caption = brief["caption"]
     limit = TWEET_LIMIT if fmt == CampaignFormat.TWEET else CAPTION_LIMIT
     if fmt == CampaignFormat.TWEET:
-        caption_len = len(caption) + 1 + len(" ".join(brief["hashtags"]))
+        caption_len = tweet_length(caption, brief["hashtags"])
     else:
         caption_len = len(caption)
     if caption_len > limit:

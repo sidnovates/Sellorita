@@ -2,3 +2,4 @@
 # boto3, is installed separately from libs/common).
 # System packages (image only): ffmpeg/ffprobe, Node.js + HyperFrames, Chromium libs.
 langgraph>=1.2,<2
+httpx>=0.27,<1  # LLM calls (worker/llm/client.py)

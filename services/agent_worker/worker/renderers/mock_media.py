@@ -4,8 +4,8 @@ MOCK_MODE skips the LLM and HyperFrames, but still runs a real encoder, so the p
 has the same shape as production (scratch dir -> encode -> upload -> cleanup), uses
 real CPU (useful when load-testing KEDA scaling) and produces a file a browser can play.
 
-The real renderers (HyperFrames for REEL, Playwright for STATIC_POST) replace these in
-Phase 2 behind the same function signatures.
+The real renderers (HyperFrames for REEL, headless Chrome for STATIC_POST) are in
+html_media.py.
 """
 
 from __future__ import annotations

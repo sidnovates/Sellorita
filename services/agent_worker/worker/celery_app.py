@@ -52,5 +52,9 @@ def _use_structlog(**_: object) -> None:
 @worker_process_init.connect
 def _fresh_db_pools(**_: object) -> None:
     """Each forked worker process must open its own DB connections: a connection pool
-    inherited from the parent would share sockets between processes."""
+    inherited from the parent would share sockets between processes. The same goes for
+    the LLM client's HTTP connection pool."""
     db.reset_engines()
+    from worker.llm import client as llm_client  # local import: keeps startup light
+
+    llm_client.get_llm_client.cache_clear()
