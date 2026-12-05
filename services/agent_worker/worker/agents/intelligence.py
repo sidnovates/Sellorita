@@ -1,7 +1,8 @@
 """Intelligence layer: three agents that run in parallel and each write one state key.
 
 * CalendarCulturalAgent -> calendar_context   (cached per day)
-* NewsTrendAgent        -> news_trend_context (cached per city per day)
+* NewsTrendAgent        -> news_trend_context (cached per city per day). Real mode:
+  Open-Meteo weather + NewsAPI headlines, filtered by the LLM (prompts/news_trend/)
 * BrandCatalogAgent     -> brand_catalog      (always fresh from PostgreSQL)
 
 Each agent writes only its own key, so the parallel updates never collide and no
@@ -14,14 +15,19 @@ import hashlib
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 
 from common.db import session_scope
+from common.logger import get_logger
 from common.models import ProductOffer, Shop
 from common.schemas import CampaignState
 from common.settings import get_settings
-from worker.agents.base import agent_node
+from worker import llm, sources
+from worker.agents.base import USAGE, agent_node
 from worker.cache import cached_json, calendar_key, trends_key
+
+log = get_logger(__name__)
 
 # --- Calendar -------------------------------------------------------------------------------
 
@@ -104,7 +110,7 @@ def mock_trends(city: str, day: str) -> dict:
     return {
         "local_hook": _MOCK_HOOKS[n % len(_MOCK_HOOKS)].format(city=city),
         "weather": _MOCK_WEATHER[(n // 7) % len(_MOCK_WEATHER)],
-        "safe_to_use": True,  # Phase 2: the LLM filters negative/controversial news
+        "safe_to_use": True,  # real mode: the LLM filters negative/controversial news
     }
 
 
@@ -112,13 +118,73 @@ def _news_fallback(_: CampaignState) -> dict:
     return {"news_trend_context": {"local_hook": "", "weather": "", "safe_to_use": False}}
 
 
+class NewsTrendOut(BaseModel):
+    local_hook: str = Field(max_length=140)
+    safe_to_use: bool
+    reason: str = Field(max_length=300)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> NewsTrendOut:
+        if self.safe_to_use and not self.local_hook.strip():
+            raise ValueError("safe_to_use is true but local_hook is empty")
+        return self
+
+
+def live_trends(city: str, day: date) -> tuple[dict, dict]:
+    """Real inputs + LLM safety filter. Each source may fail on its own; only if both
+    fail does the agent degrade."""
+    try:
+        weather = sources.fetch_weather(city)
+    except Exception as exc:
+        log.warning("weather_unavailable", city=city, error=repr(exc))
+        weather = ""
+    try:
+        headlines = sources.fetch_headlines(city, day)
+    except Exception as exc:
+        log.warning("headlines_unavailable", city=city, error=repr(exc))
+        headlines = []
+    if not weather and not headlines:
+        raise RuntimeError("no weather or headlines available")
+
+    result = llm.get_llm_client().structured(
+        llm.load_prompt("news_trend"),
+        NewsTrendOut,
+        model=get_settings().llm_model_fast,
+        variables={
+            "city": city,
+            "day": day.isoformat(),
+            "weather": weather or "unknown",
+            "headlines": "\n".join(f"- {h}" for h in headlines) or "(none available)",
+        },
+    )
+    out = result.data
+    log.info("news_trend_chosen", city=city, safe_to_use=out.safe_to_use, reason=out.reason)
+    context = {
+        "local_hook": out.local_hook if out.safe_to_use else "",
+        "weather": weather,
+        "safe_to_use": out.safe_to_use,
+    }
+    return context, result.usage.as_record()
+
+
 @agent_node("NewsTrendAgent", on_error="degrade", fallback=_news_fallback)
 def news_agent(state: CampaignState) -> dict:
-    if not get_settings().mock_mode:
-        raise NotImplementedError("Real news/trend lookup arrives in Phase 2")
-    city, day = _shop_city(state["shop_id"]), today().isoformat()
-    context = cached_json(trends_key(city, day), lambda: mock_trends(city, day))
-    return {"news_trend_context": context}
+    city, day = _shop_city(state["shop_id"]), today()
+    key = trends_key(city, day.isoformat())
+    if get_settings().mock_mode:
+        context = cached_json(key, lambda: mock_trends(city, day.isoformat()))
+        return {"news_trend_context": context}
+
+    usage: dict = {}
+
+    def compute() -> dict:
+        context, call_usage = live_trends(city, day)
+        usage.update(call_usage)
+        return context
+
+    # Separate cache key from mock mode; on a cache hit no LLM call is made (no usage).
+    context = cached_json(f"{key}:live", compute)
+    return {"news_trend_context": context} | ({USAGE: usage} if usage else {})
 
 
 # --- Brand catalog ------------------------------------------------------------------------------

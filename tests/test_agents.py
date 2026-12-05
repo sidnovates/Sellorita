@@ -334,6 +334,10 @@ def test_every_agent_logs_a_structured_line(shop, capsys):
 
 
 # --- Real-LLM mode (MOCK_MODE=false) with a scripted fake API ---------------------------------
+#
+# Everything outside the process is faked: the LLM API (httpx.MockTransport), weather and
+# headlines (monkeypatched sources), and HyperFrames/Chrome (render functions replaced by
+# the FFmpeg mock renderers). The graph, DB, MinIO and the agents' own logic are real.
 
 
 def _brief(caption: str = "Diwali is near! Masala chai at 20% off at Chai Corner. Drop by today!"):
@@ -342,23 +346,35 @@ def _brief(caption: str = "Diwali is near! Masala chai at 20% off at Chai Corner
             "cta": "Drop by today", "theme": "warm amber festive"}  # fmt: skip
 
 
-@pytest.fixture
-def fake_llm(settings_env, monkeypatch):
-    """Switch to real-LLM mode and route the client to a fake API. Push replies onto
-    `script[schema_name]`; every request body is recorded in `requests`."""
-    import httpx
+SAFE_TREND = {"local_hook": "the first cool evening in Bengaluru", "safe_to_use": True,
+              "reason": "pleasant weather"}  # fmt: skip
+POST = {"css": "#t{position:absolute;top:600px;color:#fff;font-size:80px}",
+        "body": '<img src="product.jpg" alt=""><div id="t">Chai Corner: 20% off</div>'}  # fmt: skip
+REEL = {
+    "css": "#hook{top:200px;font-size:96px}",
+    "body": '<h1 id="hook" class="clip" data-start="0" data-duration="5" '
+    'data-track-index="0">Chai Corner</h1>',
+    "timeline_js": 'tl.from("#hook", {opacity: 0, duration: 1}, 0);',
+}
 
-    import worker.llm
-    from worker.llm import LLMClient
 
-    settings_env(mock_mode="false", llm_api_key="sk-test", llm_max_attempts=1)
-    script: dict[str, list] = {"CreativeBriefOut": [], "TweetOut": []}
-    requests: list[dict] = []
+class FakeLLM:
+    """Replies come from `script[<output schema name>]`, in order. A schema with an empty
+    list falls back to `defaults`. Each request body is kept in `requests[schema]`."""
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def __init__(self) -> None:
+        self.script: dict[str, list] = {}
+        self.defaults = {"NewsTrendOut": SAFE_TREND, "CreativeBriefOut": _brief()}
+        self.requests: dict[str, list[dict]] = {}
+
+    def handler(self, request):
+        import httpx
+
         body = json.loads(request.content)
-        requests.append(body)
-        reply = script[body["response_format"]["json_schema"]["name"]].pop(0)
+        name = body["response_format"]["json_schema"]["name"]
+        self.requests.setdefault(name, []).append(body)
+        queue = self.script.get(name) or []
+        reply = queue.pop(0) if queue else self.defaults[name]
         if isinstance(reply, httpx.Response):
             return reply
         return httpx.Response(200, json={
@@ -366,35 +382,93 @@ def fake_llm(settings_env, monkeypatch):
             "usage": {"prompt_tokens": 400, "completion_tokens": 90, "cost": 0.0005},
         })  # fmt: skip
 
-    client = LLMClient(get_settings(), transport=httpx.MockTransport(handler), sleep=lambda _: None)
+    def user_prompt(self, name: str, index: int = 0) -> str:
+        return self.requests[name][index]["messages"][1]["content"]
+
+
+@pytest.fixture
+def fake_llm(settings_env, monkeypatch, tmp_path) -> FakeLLM:
+    import httpx
+
+    import worker.llm
+    from worker import sources
+    from worker.llm import LLMClient
+
+    gsap = tmp_path / "gsap.min.js"
+    gsap.write_text("/* stand-in */")
+    settings_env(mock_mode="false", llm_api_key="sk-test", llm_max_attempts=1,
+                 gsap_js_path=gsap, reel_seconds=5)  # fmt: skip
+    monkeypatch.setattr(sources, "fetch_weather", lambda city: "clear sky, 18-27°C")
+    monkeypatch.setattr(sources, "fetch_headlines", lambda city, day: ["Bengaluru FC win derby"])
+
+    from worker.cache import get_cache
+
+    try:
+        get_cache().flushdb()  # the cache is per session; each test starts without trends
+    except Exception:
+        pass
+    fake = FakeLLM()
+    transport = httpx.MockTransport(fake.handler)
+    client = LLMClient(get_settings(), transport=transport, sleep=lambda _: None)
     monkeypatch.setattr(worker.llm, "get_llm_client", lambda: client)
-    return script, requests
+    return fake
+
+
+@pytest.fixture
+def product_photo(shop):
+    """The shop fixture's featured product, as a real object in the test bucket."""
+    from common.storage import get_storage
+
+    get_storage().upload_bytes("a.jpg", b"\xff\xd8\xff fake jpeg", "image/jpeg")
+
+
+@pytest.fixture
+def fake_renderers(monkeypatch):
+    """Replace HyperFrames/Chrome with the FFmpeg mock renderers; record each job folder
+    (its index.html and files) at the moment of rendering."""
+    from worker.renderers import html_media
+    from worker.renderers.mock_media import RenderError, render_mock_post, render_mock_reel
+
+    seen: list[dict] = []
+    failures = {"count": 0}
+
+    def recorder(mock_render):
+        def render(job_dir, out_path):
+            seen.append({"html": (job_dir / "index.html").read_text(encoding="utf-8"),
+                         "files": sorted(p.name for p in job_dir.iterdir())})  # fmt: skip
+            if failures["count"]:
+                failures["count"] -= 1
+                raise RenderError("chrome exited 1: boom")
+            return mock_render(out_path, "#7B3F00", "#F5DEB3")
+
+        return render
+
+    monkeypatch.setattr(html_media, "render_post", recorder(render_mock_post))
+    monkeypatch.setattr(html_media, "render_reel", recorder(render_mock_reel))
+    return seen, failures
 
 
 def test_real_mode_tweet_uses_llm_output_and_records_cost(shop, fake_llm):
-    script, requests = fake_llm
-    script["CreativeBriefOut"].append(_brief())
-    script["TweetOut"].append({"text": "Diwali glow + 20% off masala chai at Chai Corner ☕",
-                               "hashtags": ["#Diwali", "#ChaiCorner"]})  # fmt: skip
+    fake_llm.script["TweetOut"] = [{"text": "Diwali glow + 20% off masala chai at Chai Corner ☕",
+                                    "hashtags": ["#Diwali", "#ChaiCorner"]}]  # fmt: skip
     campaign = run(make_campaign(shop, CampaignFormat.TWEET))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
     assert campaign.caption == "Diwali glow + 20% off masala chai at Chai Corner ☕"
     assert campaign.hashtags == ["#Diwali", "#ChaiCorner"]
-    usage = campaign.agent_metadata["llm_usage"]
-    assert [u["agent"] for u in usage] == ["CreativeDirectorAgent", "CopyTweetAgent"]
-    assert all(u["prompt_version"] == "v1" and u["cost_usd"] == 0.0005 for u in usage)
-    assert usage[0]["model"] == get_settings().llm_model_smart
-    # The director saw the shop and the date context, but not internal storage keys.
-    director_prompt = requests[0]["messages"][1]["content"]
+    usage = {u["agent"]: u for u in campaign.agent_metadata["llm_usage"]}
+    assert set(usage) == {"NewsTrendAgent", "CreativeDirectorAgent", "CopyTweetAgent"}
+    assert all(u["prompt_version"] == "v1" and u["cost_usd"] == 0.0005 for u in usage.values())
+    assert usage["CreativeDirectorAgent"]["model"] == get_settings().llm_model_smart
+    # The director saw the shop, the date context and the trend, but no storage keys.
+    director_prompt = fake_llm.user_prompt("CreativeBriefOut")
     assert "Chai Corner" in director_prompt and "Masala chai" in director_prompt
+    assert "the first cool evening in Bengaluru" in director_prompt
     assert "asset_keys" not in director_prompt
 
 
 def test_real_mode_qa_feedback_reaches_the_llm_on_retry(shop, fake_llm):
-    script, requests = fake_llm
-    script["CreativeBriefOut"] += [_brief(), _brief()]
-    script["TweetOut"] += [
+    fake_llm.script["TweetOut"] = [
         {"text": "Big Diwali chai offer, today only!", "hashtags": []},  # no brand name
         {"text": "Big Diwali chai offer at Chai Corner, today only!", "hashtags": []},
     ]
@@ -402,7 +476,7 @@ def test_real_mode_qa_feedback_reaches_the_llm_on_retry(shop, fake_llm):
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW
     assert campaign.retry_count == 1
-    retry_prompt = requests[2]["messages"][1]["content"]  # 2nd director call
+    retry_prompt = fake_llm.user_prompt("CreativeBriefOut", 1)
     assert "Quality review rejected" in retry_prompt
     assert "does not mention the brand name" in retry_prompt
 
@@ -410,17 +484,123 @@ def test_real_mode_qa_feedback_reaches_the_llm_on_retry(shop, fake_llm):
 def test_real_mode_llm_outage_retries_the_task(shop, fake_llm):
     import httpx
 
-    script, _ = fake_llm
-    script["CreativeBriefOut"] += [httpx.Response(503, text="overloaded"), _brief()]
-    script["TweetOut"].append({"text": "Chai Corner: Diwali chai, 20% off!", "hashtags": []})
+    fake_llm.script["CreativeBriefOut"] = [httpx.Response(503, text="overloaded")]
+    fake_llm.script["TweetOut"] = [{"text": "Chai Corner: Diwali chai, 20% off!", "hashtags": []}]
     campaign = run(make_campaign(shop, CampaignFormat.TWEET))
     assert campaign.status is CampaignStatus.PENDING_REVIEW  # retried, not FAILED
 
 
 def test_real_mode_unfixable_output_fails_tweet_via_qa(shop, fake_llm):
-    script, _ = fake_llm
-    script["CreativeBriefOut"] += [_brief()] * 3
-    script["TweetOut"] += [{"oops": 1}] * 6  # invalid, and invalid again after repair
+    fake_llm.script["TweetOut"] = [{"oops": 1}] * 6  # invalid, and invalid again after repair
     campaign = run(make_campaign(shop, CampaignFormat.TWEET))
     assert campaign.status is CampaignStatus.FAILED
     assert "CopyTweetAgent" in campaign.error_message
+
+
+# News / trends
+
+
+def test_unsafe_news_is_dropped_but_weather_kept(shop, fake_llm):
+    fake_llm.script["NewsTrendOut"] = [{"local_hook": "", "safe_to_use": False,
+                                        "reason": "only crime news"}]  # fmt: skip
+    fake_llm.script["TweetOut"] = [{"text": "Chai Corner: Diwali chai, 20% off!", "hashtags": []}]
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET))
+
+    trend = campaign.agent_metadata["news_trend_context"]
+    assert trend == {"local_hook": "", "weather": "clear sky, 18-27°C", "safe_to_use": False}
+    news_prompt = fake_llm.user_prompt("NewsTrendOut")
+    assert "- Bengaluru FC win derby" in news_prompt and "clear sky" in news_prompt
+
+
+def test_news_is_cached_per_city_and_day(shop, fake_llm):
+    fake_llm.script["TweetOut"] = [{"text": "Chai Corner: Diwali chai, 20% off!",
+                                    "hashtags": []}] * 2  # fmt: skip
+    run(make_campaign(shop, CampaignFormat.TWEET))
+    second = run(make_campaign(shop, CampaignFormat.TWEET))
+
+    assert len(fake_llm.requests["NewsTrendOut"]) == 1  # second run hit the Redis cache
+    agents = [u["agent"] for u in second.agent_metadata["llm_usage"]]
+    assert "NewsTrendAgent" not in agents  # no call, so no usage record
+    assert second.agent_metadata["news_trend_context"]["safe_to_use"] is True
+
+
+def test_news_degrades_without_any_source(shop, fake_llm, monkeypatch):
+    from worker import sources
+
+    def down(*_):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(sources, "fetch_weather", down)
+    monkeypatch.setattr(sources, "fetch_headlines", down)
+    fake_llm.script["TweetOut"] = [{"text": "Chai Corner: Diwali chai, 20% off!", "hashtags": []}]
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW
+    assert campaign.agent_metadata["news_trend_context"]["safe_to_use"] is False
+    assert "NewsTrendOut" not in fake_llm.requests  # no data, so no LLM call
+
+
+# Static post and reel
+
+
+def test_real_mode_static_post_renders_llm_html_with_local_photo(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    seen, _ = fake_renderers
+    fake_llm.script["PostDesignOut"] = [POST]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    assert campaign.minio_output_key.endswith(".png")
+    job = seen[0]
+    assert job["files"] == ["index.html", "product.jpg"]  # photo staged next to the page
+    assert POST["body"] in job["html"] and "--brand-primary: #7B3F00" in job["html"]
+    assert "Product photo file: product.jpg" in fake_llm.user_prompt("PostDesignOut")
+    agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]
+    assert "StaticPostAgent" in agents
+
+
+def test_real_mode_reel_uses_hyperframes_template(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    seen, _ = fake_renderers
+    fake_llm.script["ReelSceneOut"] = [REEL]
+    campaign = run(make_campaign(shop, CampaignFormat.REEL))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    job = seen[0]
+    assert job["files"] == ["gsap.min.js", "index.html", "product.jpg"]
+    html = job["html"]
+    assert 'data-composition-id="reel"' in html and 'data-duration="5"' in html
+    assert REEL["timeline_js"] in html and 'window.__timelines["reel"] = tl' in html
+    assert "Video length: 5 seconds" in fake_llm.user_prompt("ReelSceneOut")
+
+
+def test_unsafe_llm_html_is_repaired_before_rendering(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    seen, _ = fake_renderers
+    evil = POST | {"body": '<img src="http://minio:9000/sellorita-media/secret.png">'}
+    fake_llm.script["PostDesignOut"] = [evil, POST]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW
+    assert "http://" not in seen[0]["html"]  # only the repaired version was rendered
+    first, repair = fake_llm.requests["PostDesignOut"]  # one design call + one repair
+    assert "external URLs are not allowed" in repair["messages"][-1]["content"]
+
+
+def test_render_failure_is_retried_and_its_tokens_are_still_counted(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    seen, failures = fake_renderers
+    failures["count"] = 1
+    fake_llm.script["PostDesignOut"] = [POST, POST]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW
+    assert campaign.retry_count == 1 and len(seen) == 2
+    retry_prompt = fake_llm.user_prompt("PostDesignOut", 1)
+    assert "chrome exited 1: boom" in retry_prompt  # the render error became QA feedback
+    agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]
+    assert agents.count("StaticPostAgent") == 2  # the failed attempt's tokens are recorded too

@@ -5,7 +5,8 @@ Deterministic checks (always run, also in Phase 2):
 * REEL/STATIC_POST: the object exists in MinIO, is non-empty and has the right type;
 * the caption is within the platform limit, names the brand, and contains the CTA.
 
-In Phase 2 an LLM review (tone, brand fit, safety) is added on top. In mock mode,
+In real mode, render problems (HyperFrames lint errors, Chrome failures) arrive here
+via `state["error"]` and go back to the agents as feedback. In mock mode,
 MOCK_QA_FAILURES=N makes the first N attempts fail, to exercise the retry loop.
 
 The critic only *judges*; the graph's router decides retry vs. fail (see graph/builder.py).

@@ -46,13 +46,25 @@ To demo the QA retry loop, set `MOCK_QA_FAILURES=1` (one rejection, then pass) o
 Set `MOCK_MODE=false` and `LLM_API_KEY` (an OpenRouter key) in `.env`, then restart the worker.
 Every agent talks to `LLM_BASE_URL` (any OpenAI-compatible Chat Completions API; OpenRouter by
 default) using `LLM_MODEL_SMART` / `LLM_MODEL_FAST` (default `nvidia/nemotron-3-ultra-550b-a55b`;
-append `:free` for OpenRouter's rate-limited free endpoint). So far only TWEET works in this
-mode: REEL and STATIC_POST end `FAILED` until their agents land (use `MOCK_MODE=true` for those),
-and the news agent degrades to "no trend" until its real lookup exists.
+append `:free` for OpenRouter's rate-limited free endpoint).
+
+| Agent | Real mode |
+| --- | --- |
+| NewsTrend | Open-Meteo weather (no key) + NewsAPI headlines (`NEWS_API_KEY`, optional); the LLM picks one safe local hook or none |
+| CreativeDirector | LLM writes the brief (hook, script, caption, hashtags, CTA, theme) |
+| CopyTweet | LLM adapts the brief to <= 280 characters including hashtags |
+| StaticPost | LLM writes HTML/CSS fragments; headless Chrome screenshots them to a 1080x1080 PNG |
+| ReelProduction | LLM writes HTML/CSS + GSAP tweens; HyperFrames lints and renders a 1080x1920 MP4 (`REEL_SECONDS`) |
+
+STATIC_POST and REEL need `chrome-headless-shell`, `hyperframes` and GSAP (`GSAP_JS_PATH`), which the
+worker image provides; on Windows, run that image or keep `MOCK_MODE=true` for those formats. LLM
+HTML is checked before rendering (no URLs, network APIs or extra `<script>` tags) and gets the
+product photo as a local file, so pages never need the network.
 
 Prompts live in `services/agent_worker/worker/prompts/{agent}/v{N}.md`. Agents use the newest
 version; pin one with `PROMPT_VERSIONS='{"copy_tweet": "v1"}'`. Each campaign's
-`agent_metadata.llm_usage` records the prompt version, model, tokens and USD cost per agent call.
+`agent_metadata.llm_usage` records the prompt version, model, tokens and USD cost per agent call,
+including attempts whose render failed.
 
 The integration tests need the dev services running. They use their own `sellorita_test`
 database and `sellorita-test` bucket (see `tests/conftest.py`), and skip with a message if a
@@ -91,6 +103,15 @@ and migrations drift apart.
 * **Worker shutdown:** tasks are acknowledged late, so a pod killed mid-render gets its task redelivered.
   Give pods a `terminationGracePeriodSeconds` longer than one render (60s+) so a scale-down usually
   finishes the current task first.
+* **Rendering (REEL/STATIC_POST in real mode):** keep the spike's install block (HyperFrames
+  0.9.72, `chrome-headless-shell`, GSAP at `/opt/vendor/gsap.min.js`), `/dev/shm` >= 512 MB and
+  about 2 CPU / 2 GiB per pod. The worker already sets `HYPERFRAMES_NO_TELEMETRY=1` and
+  `DO_NOT_TRACK=1` for its render subprocesses; set them in the image too. `CHROME_BINARY`,
+  `HYPERFRAMES_BINARY` and `GSAP_JS_PATH` override the paths if they differ.
+* **Worker egress (NetworkPolicy):** Postgres, Redis, MinIO, plus HTTPS to `openrouter.ai`,
+  `api.open-meteo.com`, `geocoding-api.open-meteo.com` and `newsapi.org`. Nothing else: the
+  renderer runs LLM-written HTML, and denying other egress is the last line of defence.
+* **Secrets from Vault:** `LLM_API_KEY` (replaces `ANTHROPIC_API_KEY`) and `NEWS_API_KEY`.
 * **KEDA:** tasks land in the Redis list `campaigns` on DB 0 (`LLEN campaigns` = queue length).
 * **Presigned URLs through the ingress:** route `/sellorita-media/` to MinIO with the path and `Host`
   unchanged, and set `MINIO_PUBLIC_ENDPOINT` to the ingress origin (see DESIGN.md 4.2).

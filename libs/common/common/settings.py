@@ -89,6 +89,13 @@ class Settings(BaseSettings):
     intel_cache_ttl_seconds: int = 43200  # 12 hours
     render_scratch_dir: str = Field(default_factory=tempfile.gettempdir)
     ffmpeg_binary: str = "ffmpeg"
+    # Real rendering (MOCK_MODE=false); paths match docker/Dockerfile.worker.
+    hyperframes_binary: str = "hyperframes"
+    chrome_binary: str = "chrome-headless-shell"  # STATIC_POST screenshots
+    gsap_js_path: str = "/opt/vendor/gsap.min.js"
+    reel_seconds: int = 10
+    reel_quality: Literal["draft", "standard", "high"] = "standard"
+    render_timeout_seconds: int = 300
     schedule_check_interval_seconds: int = 900  # Celery Beat: schedule_due_campaigns
 
     # --- Mock-mode knobs (only used when MOCK_MODE=true) ------------------------------

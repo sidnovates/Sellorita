@@ -65,6 +65,7 @@ Dev A's track is heavier in Phases 1–2, so:
 
 ### Developer A Tasks
 1. **Real LLM Agents (in order TWEET → STATIC_POST → REEL):**
+   * ✅ **DONE — all agents real (OpenRouter, Nemotron 3 Ultra):** `worker/llm/` (OpenAI-compatible client, retries, Pydantic structured output + repair, cost), `worker/prompts/{agent}/v1.md`, NewsTrend (Open-Meteo + NewsAPI + LLM safety filter), CreativeDirector, CopyTweet, StaticPost (LLM HTML → headless Chrome PNG, reusing the image's `chrome-headless-shell` instead of Playwright), Reel (LLM HTML/GSAP → HyperFrames lint + render). Tests: `tests/test_llm.py`, `tests/test_render.py`, real-mode cases in `tests/test_agents.py`.
    * Connect agents to the LLM API (key read from environment, injected by Vault in K8s). Use structured output (Pydantic-validated JSON) for intelligence agents and `CreativeDirectorAgent`.
    * Move all prompts into `prompts/{agent}/v{N}.md`; record prompt version + token usage/cost/latency in `llm_usage` and in logs.
    * `CopyTweetAgent` first, then `StaticPostAgent` (LLM-authored HTML → PNG via Playwright/Chromium).
