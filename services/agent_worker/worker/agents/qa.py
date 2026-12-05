@@ -17,7 +17,7 @@ from common.schemas import CampaignFormat, CampaignState
 from common.settings import get_settings
 from common.storage import get_storage
 from worker.agents.base import agent_node
-from worker.agents.production import TWEET_LIMIT
+from worker.agents.production import TWEET_LIMIT, tweet_length
 
 CAPTION_LIMIT = 2200  # Instagram
 EXPECTED_TYPES = {CampaignFormat.REEL: "video/mp4", CampaignFormat.STATIC_POST: "image/png"}
@@ -43,7 +43,7 @@ def find_problems(state: CampaignState) -> list[str]:
     caption = brief["caption"]
     limit = TWEET_LIMIT if fmt == CampaignFormat.TWEET else CAPTION_LIMIT
     if fmt == CampaignFormat.TWEET:
-        caption_len = len(caption) + 1 + len(" ".join(brief["hashtags"]))
+        caption_len = tweet_length(caption, brief["hashtags"])
     else:
         caption_len = len(caption)
     if caption_len > limit:

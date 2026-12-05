@@ -3,17 +3,61 @@ creative brief (hook, script, caption, hashtags, CTA, theme).
 
 It is also where the QA retry loop re-enters the graph: when it runs after a failed QA
 check, it receives `qa_feedback`, counts the retry, and must produce a revised brief.
+
+MOCK_MODE=true builds the brief from a template; otherwise the LLM writes it, as JSON
+validated against `CreativeBriefOut` (prompt: prompts/creative_director/v{N}.md).
 """
 
 from __future__ import annotations
 
 import json
+from typing import Annotated
 
-from common.schemas import CampaignState
+from pydantic import AfterValidator, BaseModel, Field
+
+from common.schemas import CampaignState, CreativeBrief
 from common.settings import get_settings
+from worker import llm
 from worker.agents.base import USAGE, agent_node, estimate_tokens
 
 MOCK_PROMPT_VERSION = "mock"
+PROMPT_NAME = "creative_director"
+
+
+def normalize_hashtag(tag: str) -> str:
+    """'#chai lovers' / 'chai lovers' -> '#chailovers'. Models get this slightly wrong
+    often enough that fixing it beats sending the reply back for a repair."""
+    tag = "".join(tag.split()).lstrip("#")
+    if not tag:
+        raise ValueError("empty hashtag")
+    return f"#{tag}"
+
+
+Hashtag = Annotated[str, AfterValidator(normalize_hashtag)]
+
+
+class CreativeBriefOut(BaseModel):
+    """The LLM's output contract. Field descriptions end up in the JSON Schema that the
+    model sees, so they double as instructions."""
+
+    hook: str = Field(min_length=3, max_length=100, description="Opening line, <= 12 words")
+    script: str = Field(min_length=10, max_length=1000, description="3 scenes, ' / ' separated")
+    caption: str = Field(min_length=20, max_length=2200, description="Post caption with CTA")
+    hashtags: list[Hashtag] = Field(min_length=2, max_length=5)
+    cta: str = Field(min_length=3, max_length=60, description="Call to action, in the caption")
+    theme: str = Field(min_length=3, max_length=80, description="Visual mood and colours")
+
+
+def revision_notes(state: CampaignState) -> str:
+    """Tell the model what QA rejected, so a retry is a revision rather than a re-roll."""
+    if state.get("qa_passed") is not False:
+        return ""
+    previous = json.dumps(state.get("creative_brief", {}), ensure_ascii=False)
+    return (
+        "This is a revision. Quality review rejected the previous attempt because:\n"
+        f"{state.get('qa_feedback') or 'unspecified'}\n"
+        f"Previous brief:\n{previous}\nFix every listed problem."
+    )
 
 
 def _hashtag(text: str) -> str:
@@ -48,15 +92,40 @@ def mock_brief(state: CampaignState) -> dict:
     }
 
 
+def as_json(value: object) -> str:
+    return json.dumps(value or {}, ensure_ascii=False, indent=2)
+
+
+def llm_brief(state: CampaignState) -> tuple[CreativeBrief, dict]:
+    settings = get_settings()
+    result = llm.get_llm_client().structured(
+        llm.load_prompt(PROMPT_NAME),
+        CreativeBriefOut,
+        model=settings.llm_model_smart,
+        variables={
+            "target_format": state["target_format"],
+            # asset_keys are storage paths: meaningless to the model, so left out.
+            "brand_catalog": as_json(
+                {k: v for k, v in state["brand_catalog"].items() if k != "asset_keys"}
+            ),
+            "calendar_context": as_json(state.get("calendar_context")),
+            "news_trend_context": as_json(state.get("news_trend_context")),
+            "revision_notes": revision_notes(state),
+        },
+    )
+    return CreativeBrief(**result.data.model_dump()), result.usage.as_record()
+
+
 @agent_node("CreativeDirectorAgent")
 def creative_director(state: CampaignState) -> dict:
-    if not get_settings().mock_mode:
-        raise NotImplementedError("LLM creative director arrives in Phase 2")
-
     update: dict = {}
     if state.get("qa_passed") is False:
         # Re-entered from the QA critic: this is a retry.
         update["retry_count"] = state.get("retry_count", 0) + 1
+
+    if not get_settings().mock_mode:
+        brief, usage = llm_brief(state)
+        return update | {"creative_brief": brief, "error": None, USAGE: usage}
 
     brief = mock_brief(state)
     prompt_text = json.dumps(

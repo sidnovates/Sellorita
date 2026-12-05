@@ -86,6 +86,8 @@ class LLMUsage(TypedDict):
     output_tokens: int
     cost_usd: float
     duration_ms: int
+    model: NotRequired[str]  # absent for mock-mode records
+    reasoning_tokens: NotRequired[int]  # "thinking" tokens, included in output_tokens
 
 
 # --- The state passed between LangGraph nodes --------------------------------------------

@@ -32,7 +32,7 @@ def test_secrets_are_masked_when_printed():
 
 
 def test_real_mode_without_api_key_fails_fast():
-    with pytest.raises(ValidationError, match="ANTHROPIC_API_KEY"):
+    with pytest.raises(ValidationError, match="LLM_API_KEY"):
         make_settings(mock_mode=False)
 
 

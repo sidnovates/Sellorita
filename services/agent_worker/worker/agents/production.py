@@ -2,7 +2,8 @@
 
 * ReelProductionAgent -> 1080x1920 MP4 in MinIO
 * StaticPostAgent     -> 1080x1080 PNG in MinIO
-* CopyTweetAgent      -> text only (artifact_minio_key = None)
+* CopyTweetAgent      -> text only (artifact_minio_key = None); written by the LLM
+                         unless MOCK_MODE=true (prompt: prompts/copy_tweet/v{N}.md)
 
 Rendering happens in `{RENDER_SCRATCH_DIR}/{campaign_id}/`, the only local disk a worker
 pod may use (stateless pods, DESIGN.md rule 1). The directory is removed afterwards, even
@@ -18,13 +19,40 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from pydantic import BaseModel, Field, model_validator
+
 from common.schemas import CampaignState
 from common.settings import get_settings
 from common.storage import get_storage, output_key
+from worker import llm
 from worker.agents.base import USAGE, agent_node, estimate_tokens
+from worker.agents.creative import Hashtag, as_json, revision_notes
 from worker.renderers.mock_media import render_mock_post, render_mock_reel
 
 TWEET_LIMIT = 280
+TWEET_PROMPT = "copy_tweet"
+
+
+def tweet_length(text: str, hashtags: list[str]) -> int:
+    """What X counts: the text, a space, then the hashtags separated by spaces."""
+    return len(text) + (1 + len(" ".join(hashtags)) if hashtags else 0)
+
+
+class TweetOut(BaseModel):
+    text: str = Field(min_length=10, max_length=TWEET_LIMIT)
+    hashtags: list[Hashtag] = Field(default_factory=list, max_length=2)
+
+    @model_validator(mode="after")
+    def _fits(self) -> TweetOut:
+        # The exact count goes back to the model in the repair turn, so it knows by
+        # how much to shorten instead of guessing.
+        total = tweet_length(self.text, self.hashtags)
+        if total > TWEET_LIMIT:
+            raise ValueError(
+                f"text + hashtags is {total} characters; shorten by at least "
+                f"{total - TWEET_LIMIT} to fit the {TWEET_LIMIT} limit"
+            )
+        return self
 
 
 @contextmanager
@@ -61,8 +89,29 @@ def static_post_agent(state: CampaignState) -> dict:
     return {"artifact_minio_key": _render_and_upload(state, "png", "image/png", render_mock_post)}
 
 
+def llm_tweet(state: CampaignState) -> dict:
+    brand = state["brand_catalog"]
+    result = llm.get_llm_client().structured(
+        llm.load_prompt(TWEET_PROMPT),
+        TweetOut,
+        model=get_settings().llm_model_fast,
+        variables={
+            "shop_name": brand["name"],
+            "tone": brand.get("tone", "friendly"),
+            "creative_brief": as_json(state["creative_brief"]),
+            "revision_notes": revision_notes(state),
+        },
+    )
+    brief = dict(state["creative_brief"])
+    brief["caption"], brief["hashtags"] = result.data.text, result.data.hashtags
+    return {"creative_brief": brief, "artifact_minio_key": None,
+            USAGE: result.usage.as_record()}  # fmt: skip
+
+
 @agent_node("CopyTweetAgent", on_error="state")
 def tweet_agent(state: CampaignState) -> dict:
+    if not get_settings().mock_mode:
+        return llm_tweet(state)
     brief = dict(state["creative_brief"])
     tags = " ".join(brief["hashtags"])
     room = TWEET_LIMIT - len(tags) - 1

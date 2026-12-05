@@ -331,3 +331,96 @@ def test_every_agent_logs_a_structured_line(shop, capsys):
 
     (done,) = [r for r in records if r["event"] == "campaign_completed"]
     assert done["status"] == "PENDING_REVIEW" and done["total_input_tokens"] > 0
+
+
+# --- Real-LLM mode (MOCK_MODE=false) with a scripted fake API ---------------------------------
+
+
+def _brief(caption: str = "Diwali is near! Masala chai at 20% off at Chai Corner. Drop by today!"):
+    return {"hook": "Diwali is near!", "script": "Lamps / Chai pour / Visit today",
+            "caption": caption, "hashtags": ["#Diwali", "chai lovers"],
+            "cta": "Drop by today", "theme": "warm amber festive"}  # fmt: skip
+
+
+@pytest.fixture
+def fake_llm(settings_env, monkeypatch):
+    """Switch to real-LLM mode and route the client to a fake API. Push replies onto
+    `script[schema_name]`; every request body is recorded in `requests`."""
+    import httpx
+
+    import worker.llm
+    from worker.llm import LLMClient
+
+    settings_env(mock_mode="false", llm_api_key="sk-test", llm_max_attempts=1)
+    script: dict[str, list] = {"CreativeBriefOut": [], "TweetOut": []}
+    requests: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        reply = script[body["response_format"]["json_schema"]["name"]].pop(0)
+        if isinstance(reply, httpx.Response):
+            return reply
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps(reply)}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 400, "completion_tokens": 90, "cost": 0.0005},
+        })  # fmt: skip
+
+    client = LLMClient(get_settings(), transport=httpx.MockTransport(handler), sleep=lambda _: None)
+    monkeypatch.setattr(worker.llm, "get_llm_client", lambda: client)
+    return script, requests
+
+
+def test_real_mode_tweet_uses_llm_output_and_records_cost(shop, fake_llm):
+    script, requests = fake_llm
+    script["CreativeBriefOut"].append(_brief())
+    script["TweetOut"].append({"text": "Diwali glow + 20% off masala chai at Chai Corner ☕",
+                               "hashtags": ["#Diwali", "#ChaiCorner"]})  # fmt: skip
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    assert campaign.caption == "Diwali glow + 20% off masala chai at Chai Corner ☕"
+    assert campaign.hashtags == ["#Diwali", "#ChaiCorner"]
+    usage = campaign.agent_metadata["llm_usage"]
+    assert [u["agent"] for u in usage] == ["CreativeDirectorAgent", "CopyTweetAgent"]
+    assert all(u["prompt_version"] == "v1" and u["cost_usd"] == 0.0005 for u in usage)
+    assert usage[0]["model"] == get_settings().llm_model_smart
+    # The director saw the shop and the date context, but not internal storage keys.
+    director_prompt = requests[0]["messages"][1]["content"]
+    assert "Chai Corner" in director_prompt and "Masala chai" in director_prompt
+    assert "asset_keys" not in director_prompt
+
+
+def test_real_mode_qa_feedback_reaches_the_llm_on_retry(shop, fake_llm):
+    script, requests = fake_llm
+    script["CreativeBriefOut"] += [_brief(), _brief()]
+    script["TweetOut"] += [
+        {"text": "Big Diwali chai offer, today only!", "hashtags": []},  # no brand name
+        {"text": "Big Diwali chai offer at Chai Corner, today only!", "hashtags": []},
+    ]
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW
+    assert campaign.retry_count == 1
+    retry_prompt = requests[2]["messages"][1]["content"]  # 2nd director call
+    assert "Quality review rejected" in retry_prompt
+    assert "does not mention the brand name" in retry_prompt
+
+
+def test_real_mode_llm_outage_retries_the_task(shop, fake_llm):
+    import httpx
+
+    script, _ = fake_llm
+    script["CreativeBriefOut"] += [httpx.Response(503, text="overloaded"), _brief()]
+    script["TweetOut"].append({"text": "Chai Corner: Diwali chai, 20% off!", "hashtags": []})
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET))
+    assert campaign.status is CampaignStatus.PENDING_REVIEW  # retried, not FAILED
+
+
+def test_real_mode_unfixable_output_fails_tweet_via_qa(shop, fake_llm):
+    script, _ = fake_llm
+    script["CreativeBriefOut"] += [_brief()] * 3
+    script["TweetOut"] += [{"oops": 1}] * 6  # invalid, and invalid again after repair
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET))
+    assert campaign.status is CampaignStatus.FAILED
+    assert "CopyTweetAgent" in campaign.error_message

@@ -90,6 +90,9 @@ def agent_node(
                     "cost_usd": usage.get("cost_usd", 0.0),
                     "duration_ms": duration_ms,
                 }
+                for optional in ("model", "reasoning_tokens"):
+                    if optional in usage:
+                        record[optional] = usage[optional]
                 update["llm_usage"] = [record]  # appended by the reducer, not replaced
                 fields = {k: v for k, v in record.items() if k not in ("agent", "duration_ms")}
 

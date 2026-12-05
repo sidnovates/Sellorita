@@ -41,6 +41,19 @@ seconds. No LLM is called; FFmpeg really encodes a brand-coloured MP4/PNG and up
 To demo the QA retry loop, set `MOCK_QA_FAILURES=1` (one rejection, then pass) or `3` (ends `FAILED`). The MinIO console is at http://localhost:9001
 (user `sellorita`, password `sellorita_dev`, local-only defaults from `.env.example`).
 
+### Real LLM mode
+
+Set `MOCK_MODE=false` and `LLM_API_KEY` (an OpenRouter key) in `.env`, then restart the worker.
+Every agent talks to `LLM_BASE_URL` (any OpenAI-compatible Chat Completions API; OpenRouter by
+default) using `LLM_MODEL_SMART` / `LLM_MODEL_FAST` (default `nvidia/nemotron-3-ultra-550b-a55b`;
+append `:free` for OpenRouter's rate-limited free endpoint). So far only TWEET works in this
+mode: REEL and STATIC_POST end `FAILED` until their agents land (use `MOCK_MODE=true` for those),
+and the news agent degrades to "no trend" until its real lookup exists.
+
+Prompts live in `services/agent_worker/worker/prompts/{agent}/v{N}.md`. Agents use the newest
+version; pin one with `PROMPT_VERSIONS='{"copy_tweet": "v1"}'`. Each campaign's
+`agent_metadata.llm_usage` records the prompt version, model, tokens and USD cost per agent call.
+
 The integration tests need the dev services running. They use their own `sellorita_test`
 database and `sellorita-test` bucket (see `tests/conftest.py`), and skip with a message if a
 service is unreachable. Pipeline tests run Celery tasks in-process (`.apply()`), so no worker is
