@@ -4,20 +4,22 @@
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1
+    PYTHONDONTWRITEBYTECODE=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/deps
 
-COPY libs/common /opt/libs/common
+# 1. Install third-party dependencies first so libs/common source edits hit cache
+COPY libs/common/pyproject.toml /opt/libs/common/pyproject.toml
 COPY services/api_gateway/requirements.txt ./api-requirements.txt
 COPY services/agent_worker/requirements.txt ./worker-requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -c "import tomllib, subprocess, sys; d = tomllib.load(open('/opt/libs/common/pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'setuptools>=69', *d, '-r', 'api-requirements.txt', '-r', 'worker-requirements.txt', 'pytest>=8.3,<9', 'ruff>=0.6'])"
 
-RUN pip install /opt/libs/common \
- && pip install -r api-requirements.txt -r worker-requirements.txt \
- && pip install "pytest>=8.3,<9" "ruff>=0.6"
+# 2. Install local shared library (--no-deps)
+COPY libs/common /opt/libs/common
+RUN pip install --no-deps --no-build-isolation /opt/libs/common
 
 WORKDIR /workspace

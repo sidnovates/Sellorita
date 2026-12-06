@@ -1,0 +1,45 @@
+# Pre-built system runtime for Celery + HyperFrames Worker
+# Contains the static ~1.7GB OS/Node/FFmpeg/Chromium/HyperFrames/GSAP layers so CI builds
+# only rebuild Python deps and worker application code.
+
+FROM node:22-bookworm-slim AS node
+
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+# 1. Node.js 22 runtime
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# 2. FFmpeg, headless Chrome shared libraries, and font packages
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ffmpeg ca-certificates unzip \
+        libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 \
+        libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 \
+        libpango-1.0-0 libcairo2 libxshmfence1 libx11-xcb1 libxext6 libxss1 \
+        fonts-liberation fonts-noto-core fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/*
+
+# 3. HyperFrames CLI + headless Chrome (cleaned of npm download cache)
+ENV HYPERFRAMES_VERSION=0.9.72 \
+    HYPERFRAMES_CHROME_SANDBOX=0 \
+    HYPERFRAMES_NO_TELEMETRY=1 \
+    DO_NOT_TRACK=1
+RUN npm install -g hyperframes@${HYPERFRAMES_VERSION} \
+ && npm cache clean --force \
+ && rm -rf /root/.npm \
+ && hyperframes browser ensure \
+ && mv /root/.cache/hyperframes/chrome /opt/hyperframes-chrome \
+ && ln -s "$(find /opt/hyperframes-chrome -type f -name chrome-headless-shell | head -1)" \
+          /usr/local/bin/chrome-headless-shell \
+ && chrome-headless-shell --version
+ENV PRODUCER_HEADLESS_SHELL_PATH=/usr/local/bin/chrome-headless-shell
+
+# 4. Vendor GSAP locally (no external CDN dependency)
+RUN mkdir -p /opt/vendor && cd /tmp && npm pack gsap@3.12.5 >/dev/null \
+ && tar -xzf gsap-3.12.5.tgz && cp package/dist/gsap.min.js /opt/vendor/gsap.min.js \
+ && rm -rf /tmp/package /tmp/gsap-*.tgz /root/.npm

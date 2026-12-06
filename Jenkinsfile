@@ -7,10 +7,11 @@
     }
 
     environment {
-        DOCKERHUB_USER = 'tingdulal'
-        API_IMAGE      = "${DOCKERHUB_USER}/sellorita-api"
-        WORKER_IMAGE   = "${DOCKERHUB_USER}/sellorita-worker"
-        FRONTEND_IMAGE = "${DOCKERHUB_USER}/sellorita-frontend"
+        DOCKERHUB_USER    = 'tingdulal'
+        API_IMAGE         = "${DOCKERHUB_USER}/sellorita-api"
+        WORKER_IMAGE      = "${DOCKERHUB_USER}/sellorita-worker"
+        WORKER_BASE_IMAGE = "${DOCKERHUB_USER}/sellorita-worker-base:latest"
+        FRONTEND_IMAGE    = "${DOCKERHUB_USER}/sellorita-frontend"
         TEST_IMAGE     = "sellorita-test:ci"
         CI_PROJECT     = "sellorita-ci-${BUILD_NUMBER}"
         KUBECONFIG     = '/etc/rancher/k3s/k3s.yaml'
@@ -87,7 +88,14 @@
                           -t "${API_IMAGE}:${BUILD_NUMBER}" \
                           -t "${API_IMAGE}:latest" .
 
+                        # Reuse pre-built static runtime image; bootstrap once on Docker Hub if absent
+                        if ! docker pull "${WORKER_BASE_IMAGE}"; then
+                            docker build -f docker/Dockerfile.worker-base -t "${WORKER_BASE_IMAGE}" .
+                            docker push "${WORKER_BASE_IMAGE}"
+                        fi
+
                         docker build -f docker/Dockerfile.worker \
+                          --build-arg "WORKER_BASE_IMAGE=${WORKER_BASE_IMAGE}" \
                           -t "${WORKER_IMAGE}:${BUILD_NUMBER}" \
                           -t "${WORKER_IMAGE}:latest" .
 
@@ -147,6 +155,10 @@
             sh '''
                 rm -f .env
                 docker compose -p "${CI_PROJECT}" -f docker/docker-compose.dev.yml down -v --remove-orphans || true
+                for repo in "${API_IMAGE}" "${WORKER_IMAGE}" "${FRONTEND_IMAGE}"; do
+                    docker images "${repo}" --format '{{.Tag}}' | grep -Ev "^(latest|${BUILD_NUMBER}|<none>)$" | xargs -r -I{} docker rmi "${repo}:{}" || true
+                done
+                docker image prune -f || true
                 docker builder prune -f --reserved-space=4GB || true
             '''
         }

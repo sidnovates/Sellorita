@@ -2,23 +2,22 @@
 FROM python:3.12-slim-bookworm
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1
+    PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
 
-# 1. Install shared library first (for layer caching)
-COPY libs/common /opt/libs/common
-RUN pip install /opt/libs/common
-
-# 2. Install service-specific dependencies
+# 1. Install third-party dependencies first so libs/common code edits hit cache
+COPY libs/common/pyproject.toml /opt/libs/common/pyproject.toml
 COPY services/api_gateway/requirements.txt .
-RUN pip install -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -c "import tomllib, subprocess, sys; d = tomllib.load(open('/opt/libs/common/pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'setuptools>=69', *d, '-r', 'requirements.txt'])"
 
-# 3. Copy application code
+# 2. Install shared library & copy application code
+COPY libs/common /opt/libs/common
+RUN pip install --no-deps --no-build-isolation /opt/libs/common
 COPY services/api_gateway/app ./app
 
-# 4. Run as non-root user for security
+# 3. Run as non-root user for security
 RUN useradd --create-home --uid 10001 appuser && chown -R appuser:appuser /app
 USER appuser
 
