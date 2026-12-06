@@ -1,4 +1,4 @@
-pipeline {
+    pipeline {
     agent any
 
     options {
@@ -30,7 +30,8 @@ pipeline {
                     set -eu
                     cp .env.example .env
                     docker build -f docker/Dockerfile.test -t "${TEST_IMAGE}" .
-                    docker compose -p "${CI_PROJECT}" -f docker/docker-compose.dev.yml up -d --wait
+                    docker compose -p "${CI_PROJECT}" -f docker/docker-compose.dev.yml up -d --wait postgres redis minio
+                    docker compose -p "${CI_PROJECT}" -f docker/docker-compose.dev.yml up minio-init --exit-code-from minio-init
 
                     docker run --rm \
                       -u "$(id -u):$(id -g)" \
