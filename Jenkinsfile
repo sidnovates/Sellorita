@@ -125,7 +125,7 @@
                     kubectl delete job db-migrate -n "${K8S_NS}" --ignore-not-found
                     sed "s|${API_IMAGE}:latest|${API_IMAGE}:${BUILD_NUMBER}|g" k8s/jobs/db-migrate.yaml \
                       | kubectl apply -f -
-                    kubectl wait --for=condition=complete job/db-migrate -n "${K8S_NS}" --timeout=300s
+                    kubectl wait --for=condition=complete job/db-migrate -n "${K8S_NS}" --timeout=600s
 
                     # Zero-downtime RollingUpdate live patch on K3s Deployments
                     kubectl set image deployment/api-gateway api-gateway="${API_IMAGE}:${BUILD_NUMBER}" -n "${K8S_NS}"
@@ -133,10 +133,10 @@
                     kubectl set image deployment/celery-beat celery-beat="${WORKER_IMAGE}:${BUILD_NUMBER}" -n "${K8S_NS}"
                     kubectl set image deployment/frontend frontend="${FRONTEND_IMAGE}:${BUILD_NUMBER}" -n "${K8S_NS}"
 
-                    kubectl rollout status deployment/api-gateway -n "${K8S_NS}" --timeout=300s
-                    kubectl rollout status deployment/agent-worker -n "${K8S_NS}" --timeout=300s
-                    kubectl rollout status deployment/celery-beat -n "${K8S_NS}" --timeout=300s
-                    kubectl rollout status deployment/frontend -n "${K8S_NS}" --timeout=300s
+                    kubectl rollout status deployment/api-gateway -n "${K8S_NS}" --timeout=600s
+                    kubectl rollout status deployment/agent-worker -n "${K8S_NS}" --timeout=600s
+                    kubectl rollout status deployment/celery-beat -n "${K8S_NS}" --timeout=600s
+                    kubectl rollout status deployment/frontend -n "${K8S_NS}" --timeout=600s
                 '''
             }
         }

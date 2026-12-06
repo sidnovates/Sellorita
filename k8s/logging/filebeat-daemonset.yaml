@@ -50,7 +50,9 @@ data:
       - type: filestream
         id: sellorita-k8s-pods
         paths:
-          - '/var/log/pods/*/*/*.log'
+          - '/var/log/pods/sellorita_*/*/*.log'
+        prospector.scanner.exclude_files:
+          - 'vault-agent-init'
         parsers:
           - container:
               format: auto
@@ -63,7 +65,7 @@ data:
                 logs_path: '/var/log/pods/'
       - decode_json_fields:
           fields: ["message"]
-          target: ""
+          target: "sellorita"
           overwrite_keys: true
           add_error_key: false
 
