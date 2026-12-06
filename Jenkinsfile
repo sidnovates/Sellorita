@@ -147,7 +147,7 @@
             sh '''
                 rm -f .env
                 docker compose -p "${CI_PROJECT}" -f docker/docker-compose.dev.yml down -v --remove-orphans || true
-                docker builder prune -f --reserved-space=1.5GB || true
+                docker builder prune -f --reserved-space=4GB || true
             '''
         }
     }
