@@ -7,7 +7,7 @@ Design: [Plans/system_architecture.md](Plans/system_architecture.md) · Build pl
 
 | Path | Owner | Contents |
 | --- | --- | --- |
-| `libs/common/` | Dev A | Shared package; settings, JSON logger, schemas, DB models + Alembic migrations, MinIO storage, Celery config |
+| `libs/common/` | Dev A | Shared package: settings, JSON logger, schemas, DB models + Alembic migrations, MinIO storage, Celery config |
 | `services/api_gateway/` | Dev A | FastAPI app (`app` package) |
 | `services/agent_worker/` | Dev A | Celery + LangGraph worker (`worker` package) |
 | `tests/` | Dev A | pytest suite |
