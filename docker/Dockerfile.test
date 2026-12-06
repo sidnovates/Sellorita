@@ -1,0 +1,23 @@
+# Ephemeral CI test & LLM eval image used by Jenkins Stages 2 & 3.
+# Bundles Python 3.12, FFmpeg (needed for MOCK_MODE=true renders), ruff, pytest,
+# libs/common, and service dependencies so CI runs cleanly without host pollution.
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/deps
+
+COPY libs/common /opt/libs/common
+COPY services/api_gateway/requirements.txt ./api-requirements.txt
+COPY services/agent_worker/requirements.txt ./worker-requirements.txt
+
+RUN pip install /opt/libs/common \
+ && pip install -r api-requirements.txt -r worker-requirements.txt \
+ && pip install "pytest>=8.3,<9" "ruff>=0.6"
+
+WORKDIR /workspace

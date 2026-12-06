@@ -43,7 +43,7 @@ spec:
           type: Unconfined
       containers:
         - name: api-gateway
-          image: sellorita-api:local
+          image: tingdulal/sellorita-api:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000

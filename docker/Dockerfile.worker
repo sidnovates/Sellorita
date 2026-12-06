@@ -28,7 +28,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # 3. Install HyperFrames CLI and pre-download headless Chrome at BUILD time
 ENV HYPERFRAMES_VERSION=0.9.72 \
-    HYPERFRAMES_CHROME_SANDBOX=0
+    HYPERFRAMES_CHROME_SANDBOX=0 \
+    HYPERFRAMES_NO_TELEMETRY=1 \
+    DO_NOT_TRACK=1
 RUN npm install -g hyperframes@${HYPERFRAMES_VERSION} \
  && hyperframes browser ensure \
  && mv /root/.cache/hyperframes/chrome /opt/hyperframes-chrome \

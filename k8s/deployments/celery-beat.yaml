@@ -41,7 +41,7 @@ spec:
           type: Unconfined
       containers:
         - name: celery-beat
-          image: sellorita-worker:local
+          image: tingdulal/sellorita-worker:latest
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
