@@ -112,8 +112,9 @@
             steps {
                 sh '''
                     set -eu
-                    # Ensure base cluster manifests are synced
+                    # Ensure base cluster manifests are synced and Vault injector is ready
                     kubectl apply -f k8s/namespace.yaml -f k8s/configmap.yaml -f k8s/ingress.yaml
+                    kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=vault-agent-injector -n vault --timeout=90s
 
                     # Run DB migration Job using the new build tag before rolling out pods
                     kubectl delete job db-migrate -n "${K8S_NS}" --ignore-not-found
@@ -141,6 +142,7 @@
             sh '''
                 rm -f .env
                 docker compose -p "${CI_PROJECT}" -f docker/docker-compose.dev.yml down -v --remove-orphans || true
+                docker builder prune -f --filter until=1h || true
             '''
         }
     }
