@@ -1,0 +1,58 @@
+# One-shot Kubernetes Job that runs Alembic database migrations (`sellorita-migrate`)
+# before api-gateway and agent-worker roll out.
+# Reads non-secret config from ConfigMap and secrets from HashiCorp Vault (`agent-pre-populate-only`).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-migrate
+  namespace: sellorita
+  labels:
+    app: db-migrate
+    app.kubernetes.io/part-of: sellorita
+spec:
+  backoffLimit: 5
+  template:
+    metadata:
+      labels:
+        app: db-migrate
+        app.kubernetes.io/part-of: sellorita
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "sellorita-app"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/agent-inject-secret-env: "secret/data/sellorita/prod"
+        vault.hashicorp.com/agent-inject-template-env: |
+          {{- with secret "secret/data/sellorita/prod" -}}
+          export POSTGRES_PASSWORD='{{ .Data.data.POSTGRES_PASSWORD }}'
+          export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
+          export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
+          {{- end }}
+    spec:
+      serviceAccountName: sellorita-app
+      restartPolicy: OnFailure
+      securityContext:
+        appArmorProfile:
+          type: Unconfined
+      containers:
+        - name: db-migrate
+          image: sellorita-api:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: sellorita-config
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              . /vault/secrets/env
+              until python3 -c "import os, socket; s=socket.create_connection((os.environ['POSTGRES_HOST'], int(os.environ['POSTGRES_PORT'])), 2); s.close()" 2>/dev/null; do
+                echo "Waiting for PostgreSQL at $POSTGRES_HOST:$POSTGRES_PORT..."
+                sleep 2
+              done
+              exec sellorita-migrate
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"

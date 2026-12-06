@@ -1,0 +1,51 @@
+# Non-sensitive runtime configuration shared across Sellorita pods
+# (api-gateway, agent-worker, celery-beat, and db-migrate).
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sellorita-config
+  namespace: sellorita
+  labels:
+    app.kubernetes.io/part-of: sellorita
+data:
+  # --- General ---
+  APP_ENV: "prod"
+  LOG_LEVEL: "INFO"
+  LOG_JSON: "true"
+  # Real LLM + HyperFrames/Chrome rendering (requires real LLM_API_KEY in Vault)
+  MOCK_MODE: "false"
+  MOCK_QA_FAILURES: "0"
+  MOCK_REEL_SECONDS: "3"
+
+  # --- PostgreSQL (non-secret connection info) ---
+  POSTGRES_HOST: "postgres"
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: "sellorita_db"
+  POSTGRES_USER: "sellorita"
+
+  # --- Redis ---
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
+  REDIS_CACHE_DB: "2"
+
+  # --- MinIO (Dual-endpoint presigned URL setup) ---
+  # Internal cluster DNS for worker uploads & headless Chrome fetches
+  MINIO_INTERNAL_ENDPOINT: "http://minio:9000"
+  # Public URL matching the browser's Ingress address (update if accessed via VM IP/domain)
+  MINIO_PUBLIC_ENDPOINT: "http://localhost"
+  MINIO_BUCKET: "sellorita-media"
+
+  # --- LLM & Rendering Settings ---
+  LLM_BASE_URL: "https://openrouter.ai/api/v1"
+  LLM_MODEL_FAST: "nvidia/nemotron-3-ultra-550b-a55b:free"
+  LLM_MODEL_SMART: "nvidia/nemotron-3-ultra-550b-a55b:free"
+  LLM_REASONING: "medium"
+  CELERY_QUEUE: "campaigns"
+  QA_MAX_RETRIES: "2"
+  SCHEDULE_CHECK_INTERVAL_SECONDS: "900"
+  REEL_SECONDS: "10"
+  REEL_QUALITY: "standard"
+  HYPERFRAMES_BINARY: "hyperframes"
+  CHROME_BINARY: "chrome-headless-shell"
+  GSAP_JS_PATH: "/opt/vendor/gsap.min.js"

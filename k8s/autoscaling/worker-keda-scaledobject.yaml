@@ -1,0 +1,26 @@
+# KEDA ScaledObject for agent-worker:
+# Watches the length of the Redis `campaigns` queue (DB 0) and autoscales
+# agent-worker pods from 1 -> 5 replicas under concurrent campaign generation load.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: agent-worker-scaler
+  namespace: sellorita
+  labels:
+    app: agent-worker
+    app.kubernetes.io/part-of: sellorita
+spec:
+  scaleTargetRef:
+    name: agent-worker
+  pollingInterval: 10
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 5
+  triggers:
+    - type: redis
+      metadata:
+        address: redis.sellorita.svc.cluster.local:6379
+        databaseIndex: "0"
+        listName: campaigns
+        listLength: "2"
+        enableTLS: "false"

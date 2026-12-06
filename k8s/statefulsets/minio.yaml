@@ -1,0 +1,113 @@
+# MinIO StatefulSet configured in multi-drive Erasure-Coded mode (/data{1...4})
+# across 4 independent PersistentVolumeClaims, with credentials injected by HashiCorp Vault.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: minio
+  namespace: sellorita
+  labels:
+    app: minio
+    app.kubernetes.io/part-of: sellorita
+spec:
+  serviceName: minio
+  replicas: 1
+  selector:
+    matchLabels:
+      app: minio
+  template:
+    metadata:
+      labels:
+        app: minio
+        app.kubernetes.io/part-of: sellorita
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "sellorita-app"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/agent-inject-secret-env: "secret/data/sellorita/prod"
+        vault.hashicorp.com/agent-inject-template-env: |
+          {{- with secret "secret/data/sellorita/prod" -}}
+          export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
+          export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
+          {{- end }}
+    spec:
+      serviceAccountName: sellorita-app
+      containers:
+        - name: minio
+          image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+          command: ["/bin/sh", "-c"]
+          args:
+            - ". /vault/secrets/env && exec minio server '/data{1...4}' --console-address ':9001'"
+          ports:
+            - containerPort: 9000
+              name: api
+            - containerPort: 9001
+              name: console
+          volumeMounts:
+            - name: minio-data-1
+              mountPath: /data1
+            - name: minio-data-2
+              mountPath: /data2
+            - name: minio-data-3
+              mountPath: /data3
+            - name: minio-data-4
+              mountPath: /data4
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            exec:
+              command:
+                - bash
+                - -c
+                - >-
+                  exec 3<>/dev/tcp/127.0.0.1/9000 &&
+                  printf 'GET /minio/health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+                  read -r status <&3 && [[ $status == *" 200 "* ]]
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command:
+                - bash
+                - -c
+                - >-
+                  exec 3<>/dev/tcp/127.0.0.1/9000 &&
+                  printf 'GET /minio/health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+                  read -r status <&3 && [[ $status == *" 200 "* ]]
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 3
+  volumeClaimTemplates:
+    - metadata:
+        name: minio-data-1
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+    - metadata:
+        name: minio-data-2
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+    - metadata:
+        name: minio-data-3
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+    - metadata:
+        name: minio-data-4
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

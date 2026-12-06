@@ -1,0 +1,49 @@
+# One-shot Kubernetes Job that waits for MinIO and creates the `sellorita-media` bucket.
+# Uses Vault Agent init-container (pre-populate-only) so the Job completes cleanly.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: minio-init
+  namespace: sellorita
+  labels:
+    app: minio-init
+    app.kubernetes.io/part-of: sellorita
+spec:
+  backoffLimit: 5
+  template:
+    metadata:
+      labels:
+        app: minio-init
+        app.kubernetes.io/part-of: sellorita
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "sellorita-app"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/agent-inject-secret-env: "secret/data/sellorita/prod"
+        vault.hashicorp.com/agent-inject-template-env: |
+          {{- with secret "secret/data/sellorita/prod" -}}
+          export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
+          export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
+          {{- end }}
+    spec:
+      serviceAccountName: sellorita-app
+      restartPolicy: OnFailure
+      containers:
+        - name: mc
+          image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
+          env:
+            - name: MINIO_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: sellorita-config
+                  key: MINIO_BUCKET
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              . /vault/secrets/env
+              until mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do
+                echo "Waiting for MinIO API..."
+                sleep 3
+              done
+              mc mb --ignore-existing "local/$MINIO_BUCKET"
+              echo "Bucket $MINIO_BUCKET ready"

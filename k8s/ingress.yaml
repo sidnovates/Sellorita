@@ -1,0 +1,42 @@
+# Single HTTP entrypoint routing browser traffic inside the cluster.
+  
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: sellorita-ingress
+  namespace: sellorita
+  labels:
+    app.kubernetes.io/part-of: sellorita
+  annotations:
+    # Allow uploading high-resolution product images without hitting 1MB NGINX default limit
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          # Backend REST API
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  number: 8000
+          # MinIO public media & presigned URLs (must not strip /sellorita-media prefix)
+          - path: /sellorita-media
+            pathType: Prefix
+            backend:
+              service:
+                name: minio
+                port:
+                  number: 9000
+          # React + Vite Review Dashboard SPA
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 80

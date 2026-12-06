@@ -1,7 +1,34 @@
+# Shared runtime environment for API, Worker, and Celery Beat containers
+x-app-env: &app-env
+  APP_ENV: local
+  LOG_JSON: "true"
+  MOCK_MODE: "true"
+  MOCK_QA_FAILURES: "0"
+  MOCK_REEL_SECONDS: "3"
+  SCHEDULE_CHECK_INTERVAL_SECONDS: "900"
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  POSTGRES_DB: sellorita_db
+  POSTGRES_USER: sellorita
+  POSTGRES_PASSWORD: sellorita_dev
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  MINIO_INTERNAL_ENDPOINT: http://minio:9000
+  MINIO_PUBLIC_ENDPOINT: http://localhost:9000
+  MINIO_ROOT_USER: sellorita
+  MINIO_ROOT_PASSWORD: sellorita_dev
+  MINIO_BUCKET: sellorita-media
+  LLM_BASE_URL: https://openrouter.ai/api/v1
+  LLM_MODEL_FAST: nvidia/nemotron-3-ultra-550b-a55b
+  LLM_MODEL_SMART: nvidia/nemotron-3-ultra-550b-a55b
+  LLM_REASONING: low
+  REEL_SECONDS: "10"
+  REEL_QUALITY: standard
+
 services:
   # --- Database -------------------------------------------------------------
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.10-alpine
     container_name: sellorita-postgres
     restart: unless-stopped
     environment:
@@ -18,13 +45,14 @@ services:
       test: ["CMD-SHELL", "pg_isready -U sellorita -d sellorita_db"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   # --- Cache & Task Broker ---------------------------------------------------
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     container_name: sellorita-redis
     restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "6379:6379"
     volumes:
@@ -35,14 +63,14 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
 
-  # --- Object Storage (MinIO) ------------------------------------------------
+  # --- Object Storage (MinIO - Pigsty Community Build) -----------------------
   minio:
-    image: minio/minio:RELEASE.2024-05-10T01-41-38Z
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: sellorita-minio
     restart: unless-stopped
-    command: server /data --console-address ":9001"
+    command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: sellorita
       MINIO_ROOT_PASSWORD: sellorita_dev
@@ -54,33 +82,43 @@ services:
     networks:
       - sellorita-network
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      # Image has bash but no curl/mc; use /dev/tcp HTTP probe
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /minio/health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          read -r status <&3 && [[ $$status == *" 200 "* ]]
       interval: 5s
-      timeout: 5s
-      retries: 5
+      timeout: 3s
+      retries: 10
 
-  # Automated bucket initialization for MinIO
+  # One-shot bucket initialization for MinIO
   createbuckets:
-    image: minio/mc:latest
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
     container_name: sellorita-createbuckets
+    restart: "no"
     networks:
       - sellorita-network
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      /usr/bin/mc alias set myminio http://minio:9000 sellorita sellorita_dev;
-      /usr/bin/mc mb myminio/sellorita-media || true;
-      exit 0;
-      "
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 sellorita sellorita_dev &&
+        mc mb --ignore-existing local/sellorita-media &&
+        echo "bucket sellorita-media ready"
 
   # --- One-Shot Database Migration Runner ------------------------------------
   migrate:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.api
+    image: sellorita-api:local
+    pull_policy: never
     container_name: sellorita-migrate
+    restart: "no"
+    command: ["sellorita-migrate"]
     environment:
       APP_ENV: local
       POSTGRES_HOST: postgres
@@ -93,42 +131,19 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      if command -v alembic > /dev/null && [ -f alembic.ini ]; then
-        echo 'Running Alembic database migrations...';
-        alembic upgrade head;
-      else
-        echo 'Alembic migrations not yet committed by Dev A - skipping for now.';
-        exit 0;
-      fi
-      "
 
   # --- Backend API Gateway ---------------------------------------------------
   api-gateway:
     build:
       context: ..
       dockerfile: docker/Dockerfile.api
+    image: sellorita-api:local
     container_name: sellorita-api-gateway
     restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
-      APP_ENV: local
-      LOG_JSON: "true"
-      MOCK_MODE: "true"
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      POSTGRES_DB: sellorita_db
-      POSTGRES_USER: sellorita
-      POSTGRES_PASSWORD: sellorita_dev
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      MINIO_INTERNAL_ENDPOINT: http://minio:9000
-      MINIO_PUBLIC_ENDPOINT: http://localhost:9000
-      MINIO_ROOT_USER: sellorita
-      MINIO_ROOT_PASSWORD: sellorita_dev
-      MINIO_BUCKET: sellorita-media
+      <<: *app-env
     networks:
       - sellorita-network
     depends_on:
@@ -138,6 +153,8 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      createbuckets:
+        condition: service_completed_successfully
       migrate:
         condition: service_completed_successfully
 
@@ -146,25 +163,12 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile.worker
+    image: sellorita-worker:local
     container_name: sellorita-agent-worker
     restart: unless-stopped
     shm_size: "512m" # Vital for Chrome frame buffers in headless rendering
     environment:
-      APP_ENV: local
-      LOG_JSON: "true"
-      MOCK_MODE: "true"
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      POSTGRES_DB: sellorita_db
-      POSTGRES_USER: sellorita
-      POSTGRES_PASSWORD: sellorita_dev
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      MINIO_INTERNAL_ENDPOINT: http://minio:9000
-      MINIO_PUBLIC_ENDPOINT: http://localhost:9000
-      MINIO_ROOT_USER: sellorita
-      MINIO_ROOT_PASSWORD: sellorita_dev
-      MINIO_BUCKET: sellorita-media
+      <<: *app-env
     networks:
       - sellorita-network
     depends_on:
@@ -174,22 +178,44 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      createbuckets:
+        condition: service_completed_successfully
       migrate:
         condition: service_completed_successfully
 
-  # --- Frontend Review Dashboard (Deferred to Phase 2) -----------------------
-  # frontend:
-  #   build:
-  #     context: ..
-  #     dockerfile: docker/Dockerfile.frontend
-  #   container_name: sellorita-frontend
-  #   restart: unless-stopped
-  #   ports:
-  #     - "3000:80"
-  #   networks:
-  #     - sellorita-network
-  #   depends_on:
-  #     - api-gateway
+  # --- Periodic Campaign Scheduler (Celery Beat) -----------------------------
+  celery-beat:
+    image: sellorita-worker:local
+    pull_policy: never
+    container_name: sellorita-celery-beat
+    restart: unless-stopped
+    command: ["celery", "-A", "worker.celery_app", "beat", "--loglevel=info"]
+    environment:
+      <<: *app-env
+    networks:
+      - sellorita-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  # --- Frontend Review Dashboard (React + Vite -> Nginx) ---------------------
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    image: sellorita-frontend:local
+    container_name: sellorita-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    networks:
+      - sellorita-network
+    depends_on:
+      - api-gateway
 
 networks:
   sellorita-network:

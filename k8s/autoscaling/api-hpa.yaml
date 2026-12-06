@@ -1,0 +1,27 @@
+# Horizontal Pod Autoscaler for api-gateway:
+# Scales api-gateway between 2 and 4 replicas when average CPU exceeds 60% of requested CPU.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-gateway-hpa
+  namespace: sellorita
+  labels:
+    app: api-gateway
+    app.kubernetes.io/part-of: sellorita
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api-gateway
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60
