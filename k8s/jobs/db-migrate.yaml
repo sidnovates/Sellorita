@@ -26,6 +26,8 @@ spec:
           export POSTGRES_PASSWORD='{{ .Data.data.POSTGRES_PASSWORD }}'
           export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
           export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
+          export LLM_API_KEY='{{ .Data.data.LLM_API_KEY }}'
+          export NEWS_API_KEY='{{ .Data.data.NEWS_API_KEY }}'
           {{- end }}
     spec:
       serviceAccountName: sellorita-app
