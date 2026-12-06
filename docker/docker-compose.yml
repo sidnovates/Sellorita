@@ -18,6 +18,12 @@ x-app-env: &app-env
   MINIO_ROOT_USER: sellorita
   MINIO_ROOT_PASSWORD: sellorita_dev
   MINIO_BUCKET: sellorita-media
+  LLM_BASE_URL: https://openrouter.ai/api/v1
+  LLM_MODEL_FAST: nvidia/nemotron-3-ultra-550b-a55b
+  LLM_MODEL_SMART: nvidia/nemotron-3-ultra-550b-a55b
+  LLM_REASONING: low
+  REEL_SECONDS: "10"
+  REEL_QUALITY: standard
 
 services:
   # --- Database -------------------------------------------------------------
@@ -196,19 +202,20 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # --- Frontend Review Dashboard (Deferred to Phase 2) -----------------------
-  # frontend:
-  #   build:
-  #     context: ..
-  #     dockerfile: docker/Dockerfile.frontend
-  #   container_name: sellorita-frontend
-  #   restart: unless-stopped
-  #   ports:
-  #     - "3000:80"
-  #   networks:
-  #     - sellorita-network
-  #   depends_on:
-  #     - api-gateway
+  # --- Frontend Review Dashboard (React + Vite -> Nginx) ---------------------
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    image: sellorita-frontend:local
+    container_name: sellorita-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    networks:
+      - sellorita-network
+    depends_on:
+      - api-gateway
 
 networks:
   sellorita-network:

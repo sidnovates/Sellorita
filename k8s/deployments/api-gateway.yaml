@@ -1,0 +1,77 @@
+# FastAPI Gateway Deployment with zero-downtime RollingUpdate, /healthz & /readyz probes,
+# and HashiCorp Vault secret injection.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+  namespace: sellorita
+  labels:
+    app: api-gateway
+    app.kubernetes.io/part-of: sellorita
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      labels:
+        app: api-gateway
+        app.kubernetes.io/part-of: sellorita
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "sellorita-app"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/agent-inject-secret-env: "secret/data/sellorita/prod"
+        vault.hashicorp.com/agent-inject-template-env: |
+          {{- with secret "secret/data/sellorita/prod" -}}
+          export POSTGRES_PASSWORD='{{ .Data.data.POSTGRES_PASSWORD }}'
+          export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
+          export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
+          export LLM_API_KEY='{{ .Data.data.LLM_API_KEY }}'
+          export NEWS_API_KEY='{{ .Data.data.NEWS_API_KEY }}'
+          {{- end }}
+    spec:
+      serviceAccountName: sellorita-app
+      securityContext:
+        appArmorProfile:
+          type: Unconfined
+      containers:
+        - name: api-gateway
+          image: sellorita-api:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: sellorita-config
+          command: ["/bin/sh", "-c"]
+          args:
+            - ". /vault/secrets/env && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            httpGet:
+              path: /api/v1/readyz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /api/v1/healthz
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3

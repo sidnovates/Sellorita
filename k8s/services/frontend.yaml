@@ -1,0 +1,17 @@
+# ClusterIP Service routing `/` traffic from Ingress to the frontend Nginx pods on port 80.
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: sellorita
+  labels:
+    app: frontend
+    app.kubernetes.io/part-of: sellorita
+spec:
+  type: ClusterIP
+  selector:
+    app: frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80

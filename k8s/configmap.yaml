@@ -13,8 +13,8 @@ data:
   APP_ENV: "prod"
   LOG_LEVEL: "INFO"
   LOG_JSON: "true"
-  # Keep "true" while testing infra; switch to "false" once a real LLM_API_KEY is seeded in Vault
-  MOCK_MODE: "true"
+  # Real LLM + HyperFrames/Chrome rendering (requires real LLM_API_KEY in Vault)
+  MOCK_MODE: "false"
   MOCK_QA_FAILURES: "0"
   MOCK_REEL_SECONDS: "3"
 
@@ -38,9 +38,9 @@ data:
 
   # --- LLM & Rendering Settings ---
   LLM_BASE_URL: "https://openrouter.ai/api/v1"
-  LLM_MODEL_FAST: "nvidia/nemotron-3-ultra-550b-a55b"
-  LLM_MODEL_SMART: "nvidia/nemotron-3-ultra-550b-a55b"
-  LLM_REASONING: "low"
+  LLM_MODEL_FAST: "nvidia/nemotron-3-ultra-550b-a55b:free"
+  LLM_MODEL_SMART: "nvidia/nemotron-3-ultra-550b-a55b:free"
+  LLM_REASONING: "medium"
   CELERY_QUEUE: "campaigns"
   QA_MAX_RETRIES: "2"
   SCHEDULE_CHECK_INTERVAL_SECONDS: "900"
