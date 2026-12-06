@@ -1,0 +1,18 @@
+# ClusterIP Service providing stable internal DNS (`postgres:5432`)
+# for PostgreSQL StatefulSet pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: sellorita
+  labels:
+    app: postgres
+    app.kubernetes.io/part-of: sellorita
+spec:
+  type: ClusterIP
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432

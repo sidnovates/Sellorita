@@ -87,3 +87,18 @@
   retries: 25
   delay: 6
   changed_when: false
+
+# --- 8. Deploy Ingress-NGINX Controller (replaces disabled Traefik) ----------
+- name: Install or upgrade Ingress-NGINX controller via Helm
+  ansible.builtin.shell: |
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+    helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx || true
+    helm repo update ingress-nginx
+    helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+      --namespace ingress-nginx \
+      --create-namespace \
+      --set controller.watchIngressWithoutClass=true \
+      --set controller.containerSecurityContext.appArmorProfile.type=Unconfined \
+      --wait
+  register: ingress_helm
+  changed_when: "'has been upgraded' in ingress_helm.stdout or 'has been installed' in ingress_helm.stdout"

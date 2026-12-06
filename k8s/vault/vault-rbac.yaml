@@ -1,0 +1,48 @@
+# Kubernetes RBAC & ServiceAccounts for HashiCorp Vault Integration
+#
+# 1. `sellorita-app` (in namespace `sellorita`): Identity attached to application pods
+#    (api-gateway, agent-worker, celery-beat, db-migrate) so Vault grants them read access
+#    to `secret/data/sellorita/prod`.
+# 2. `vault-auth` (in namespace `vault`): TokenReviewer identity used by the host Vault
+#    server (:8200) to ask the Kubernetes API whether a pod's ServiceAccount token is valid.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vault
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sellorita-app
+  namespace: sellorita
+  labels:
+    app.kubernetes.io/part-of: sellorita
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-auth
+  namespace: vault
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-auth-token
+  namespace: vault
+  annotations:
+    kubernetes.io/service-account.name: vault-auth
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: vault-auth
+    namespace: vault

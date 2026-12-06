@@ -239,3 +239,56 @@
     echo 'path "secret/data/sellorita/*" { capabilities = ["read"] }' | vault policy write sellorita-app -
   changed_when: false
   no_log: true
+
+# --- 5. Install Vault Agent Injector (Helm) & Wire Kubernetes Auth -----------
+- name: Ensure sellorita namespace and Vault RBAC exist in K3s
+  ansible.builtin.shell: |
+    /usr/local/bin/k3s kubectl apply -f "{{ playbook_dir }}/../k8s/namespace.yaml"
+    /usr/local/bin/k3s kubectl apply -f "{{ playbook_dir }}/../k8s/vault/vault-rbac.yaml"
+  register: vault_rbac_apply
+  changed_when: "'created' in vault_rbac_apply.stdout or 'configured' in vault_rbac_apply.stdout"
+
+- name: Install or upgrade HashiCorp Vault Agent Injector via Helm
+  ansible.builtin.shell: |
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+    helm repo add hashicorp https://helm.releases.hashicorp.com || true
+    helm repo update hashicorp
+    helm upgrade --install vault hashicorp/vault \
+      --namespace vault \
+      -f "{{ playbook_dir }}/../k8s/vault/vault-values.yaml" \
+      --set global.externalVaultAddr="http://{{ ansible_default_ipv4.address }}:{{ vault_port }}" \
+      --wait
+  register: vault_injector_helm
+  changed_when: "'has been upgraded' in vault_injector_helm.stdout or 'has been installed' in vault_injector_helm.stdout"
+
+- name: Wait for vault-auth-token Secret to be populated by K3s
+  ansible.builtin.shell: |
+    /usr/local/bin/k3s kubectl get secret vault-auth-token -n vault -o jsonpath='{.data.token}'
+  register: vault_auth_token_check
+  until: vault_auth_token_check.stdout | length > 0
+  retries: 10
+  delay: 2
+  changed_when: false
+  no_log: true
+
+- name: Configure Vault Kubernetes Auth method and sellorita-app role
+  ansible.builtin.shell: |
+    export VAULT_ADDR="{{ vault_addr }}"
+    export VAULT_TOKEN="{{ vault_init_data.root_token }}"
+    vault auth enable kubernetes || true
+
+    REVIEWER_JWT=$(/usr/local/bin/k3s kubectl get secret vault-auth-token -n vault -o jsonpath='{.data.token}' | base64 -d)
+    K8S_CA_CERT=$(/usr/local/bin/k3s kubectl get secret vault-auth-token -n vault -o jsonpath='{.data.ca\.crt}' | base64 -d)
+
+    vault write auth/kubernetes/config \
+      token_reviewer_jwt="$REVIEWER_JWT" \
+      kubernetes_host="https://127.0.0.1:6443" \
+      kubernetes_ca_cert="$K8S_CA_CERT"
+
+    vault write auth/kubernetes/role/sellorita-app \
+      bound_service_account_names=sellorita-app \
+      bound_service_account_namespaces=sellorita \
+      policies=sellorita-app \
+      ttl=1h
+  changed_when: true
+  no_log: true

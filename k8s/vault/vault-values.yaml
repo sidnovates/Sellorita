@@ -1,0 +1,22 @@
+# Helm values for HashiCorp Vault Agent Injector (External Vault Mode)
+#
+# Vault itself runs on the VM via systemd (:8200), so we disable the in-cluster
+# Vault server (`global.enabled: false`) and deploy ONLY the Agent Injector webhook.
+
+global:
+  enabled: false
+  # Node IP where the host HashiCorp Vault server listens (overridden in Ansible via ansible_default_ipv4)
+  externalVaultAddr: "http://10.0.2.15:8200"
+
+injector:
+  enabled: true
+  replicas: 1
+  authPath: "auth/kubernetes"
+  logLevel: "info"
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
