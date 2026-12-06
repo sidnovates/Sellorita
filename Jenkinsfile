@@ -103,6 +103,11 @@
                         docker push "${FRONTEND_IMAGE}:latest"
 
                         docker logout
+                        # Prune older numeric build tags locally before K3s pulls new images
+                        for repo in "${API_IMAGE}" "${WORKER_IMAGE}" "${FRONTEND_IMAGE}"; do
+                            docker images "${repo}" --format '{{.Tag}}' | grep -Ev "^(latest|${BUILD_NUMBER}|<none>)$" | xargs -r -I{} docker rmi "${repo}:{}" || true
+                        done
+                        docker image prune -f || true
                     '''
                 }
             }
@@ -114,7 +119,7 @@
                     set -eu
                     # Ensure base cluster manifests are synced and Vault injector is ready
                     kubectl apply -f k8s/namespace.yaml -f k8s/configmap.yaml -f k8s/ingress.yaml
-                    kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=vault-agent-injector -n vault --timeout=90s
+                    kubectl rollout status deployment/vault-agent-injector -n vault --timeout=90s
 
                     # Run DB migration Job using the new build tag before rolling out pods
                     kubectl delete job db-migrate -n "${K8S_NS}" --ignore-not-found
@@ -142,7 +147,7 @@
             sh '''
                 rm -f .env
                 docker compose -p "${CI_PROJECT}" -f docker/docker-compose.dev.yml down -v --remove-orphans || true
-                docker builder prune -f --filter until=1h || true
+                docker builder prune -f --reserved-space=1.5GB || true
             '''
         }
     }
