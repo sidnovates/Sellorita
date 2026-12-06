@@ -35,7 +35,7 @@ spec:
           type: Unconfined
       containers:
         - name: db-migrate
-          image: sellorita-api:local
+          image: tingdulal/sellorita-api:latest
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
