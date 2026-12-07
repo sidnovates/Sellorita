@@ -81,3 +81,26 @@
     cmd: /usr/local/bin/k3s kubectl apply -f "{{ playbook_dir }}/../k8s/logging/filebeat-daemonset.yaml"
   register: filebeat_ds
   changed_when: "'created' in filebeat_ds.stdout or 'configured' in filebeat_ds.stdout"
+
+# Saved objects (index pattern incl. the `sellorita.outcome` runtime field, 5 panels, the
+# live-logs search and the dashboard) are imported on every run, so a fresh VM gets the
+# dashboard without clicking through Stack Management. overwrite=true keeps it idempotent.
+- name: Import Sellorita Kibana dashboard
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ kibana_port }}/api/saved_objects/_import?overwrite=true"
+    method: POST
+    headers:
+      kbn-xsrf: "true"
+    body_format: form-multipart
+    body:
+      file:
+        filename: "{{ playbook_dir }}/../elk/sellorita-kibana-dashboard.ndjson"
+        mime_type: application/ndjson
+    status_code: 200
+    return_content: true
+  register: kibana_import
+  # /api/status can answer before the saved-objects service accepts imports
+  until: kibana_import.status == 200 and (kibana_import.json.success | default(false))
+  retries: 10
+  delay: 6
+  changed_when: (kibana_import.json.successCount | default(0)) > 0

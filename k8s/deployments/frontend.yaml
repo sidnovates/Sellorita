@@ -33,6 +33,11 @@ spec:
           ports:
             - containerPort: 80
               name: http
+          # See api-gateway.yaml: let ingress-nginx stop routing here before nginx exits.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           resources:
             requests:
               cpu: "50m"

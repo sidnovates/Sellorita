@@ -31,6 +31,9 @@ API_PREFIX = "/api/v1"
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings = get_settings()
+    # The API stores and signs media and reads the DB; it never calls the LLM, so its pod
+    # is not given the LLM key.
+    settings.require(db=True, storage=True)
     log.info("service_started", app_env=settings.app_env, mock_mode=settings.mock_mode)
     yield
     # Close pooled DB connections cleanly so Postgres does not log aborted connections

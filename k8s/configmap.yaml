@@ -1,5 +1,6 @@
 # Non-sensitive runtime configuration shared across Sellorita pods
 # (api-gateway, agent-worker, celery-beat, and db-migrate).
+# Secrets are NOT here: Vault injects them per pod (see each pod's annotations).
 
 apiVersion: v1
 kind: ConfigMap
@@ -38,11 +39,18 @@ data:
 
   # --- LLM & Rendering Settings ---
   LLM_BASE_URL: "https://openrouter.ai/api/v1"
-  LLM_MODEL_FAST: "nvidia/nemotron-3-ultra-550b-a55b:free"
-  LLM_MODEL_SMART: "nvidia/nemotron-3-ultra-550b-a55b:free"
-  LLM_REASONING: "medium"
+  # Paid endpoint (needs OpenRouter credits on the key in Vault), same as local compose.
+  # The `:free` variant is rate-limited per minute and per day, so the 15-campaign load
+  # test would hit 429s and campaigns would end FAILED after their retries. Append
+  # `:free` only for a quick smoke test without credits.
+  LLM_MODEL_FAST: "nvidia/nemotron-3-ultra-550b-a55b"
+  LLM_MODEL_SMART: "nvidia/nemotron-3-ultra-550b-a55b"
+  # Short marketing copy needs little "thinking"; medium mostly adds latency and tokens.
+  LLM_REASONING: "low"
   CELERY_QUEUE: "campaigns"
   QA_MAX_RETRIES: "2"
+  # Per-campaign time budget; must stay below agent-worker's terminationGracePeriodSeconds.
+  TASK_SOFT_TIME_LIMIT_SECONDS: "720"
   SCHEDULE_CHECK_INTERVAL_SECONDS: "900"
   REEL_SECONDS: "10"
   REEL_QUALITY: "standard"

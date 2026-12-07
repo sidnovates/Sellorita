@@ -24,6 +24,8 @@ import time
 from collections.abc import Callable
 from typing import Any, Literal
 
+from celery.exceptions import SoftTimeLimitExceeded
+
 from common.logger import get_logger
 from common.schemas import CampaignState, LLMUsage
 
@@ -60,6 +62,8 @@ def agent_node(
             status = "SUCCESS"
             try:
                 update = dict(fn(state))
+            except SoftTimeLimitExceeded:
+                raise  # the campaign is out of time: never degrade or retry past it
             except Exception as exc:
                 duration_ms = round((time.perf_counter() - start) * 1000)
                 if on_error == "raise":

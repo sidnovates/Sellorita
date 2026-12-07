@@ -1,5 +1,7 @@
 # FastAPI Gateway Deployment with zero-downtime RollingUpdate, /healthz & /readyz probes,
-# and HashiCorp Vault secret injection.
+# and HashiCorp Vault secret injection (DB + MinIO only: the API never calls the LLM).
+# No `replicas:` here: the HPA (k8s/autoscaling/api-hpa.yaml, 2-4) owns the count, and
+# re-applying this file must not reset it.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,7 +11,6 @@ metadata:
     app: api-gateway
     app.kubernetes.io/part-of: sellorita
 spec:
-  replicas: 2
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -33,8 +34,6 @@ spec:
           export POSTGRES_PASSWORD='{{ .Data.data.POSTGRES_PASSWORD }}'
           export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
           export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
-          export LLM_API_KEY='{{ .Data.data.LLM_API_KEY }}'
-          export NEWS_API_KEY='{{ .Data.data.NEWS_API_KEY }}'
           {{- end }}
     spec:
       serviceAccountName: sellorita-app
@@ -54,6 +53,13 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - ". /vault/secrets/env && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+          # Zero-downtime rollouts: the pod is removed from the Service endpoints at the
+          # same time as it gets SIGTERM, and ingress-nginx learns that a moment later.
+          # Keep serving for 5s so requests already routed here do not get a 502.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           resources:
             requests:
               cpu: "100m"

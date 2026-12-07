@@ -66,6 +66,13 @@ class CampaignTask(Task):
     retry_backoff=2,  # 2s, 4s, 8s, ... between attempts
     retry_backoff_max=60,
     retry_jitter=True,  # randomise, so many failed tasks do not retry in lockstep
+    # Bound one run so the pod's terminationGracePeriodSeconds (900s) always covers it:
+    # on a KEDA scale-down the worker finishes its task instead of being SIGKILLed
+    # mid-render (which would leave the campaign PROCESSING until the broker's
+    # visibility timeout redelivers it). The soft limit raises inside the task, which
+    # marks the campaign FAILED below; the hard limit is the backstop.
+    soft_time_limit=get_settings().task_soft_time_limit_seconds,
+    time_limit=get_settings().task_soft_time_limit_seconds + 60,
 )
 def run_campaign_pipeline(self, campaign_id: str) -> str:
     clear_context()
@@ -105,8 +112,8 @@ def run_campaign_pipeline(self, campaign_id: str) -> str:
     except Exception as exc:
         # A fatal node error (e.g. shop deleted mid-run). Never leave it in PROCESSING.
         _mark_failed(campaign_id, f"Pipeline error: {exc!r}")
-        log.exception("campaign_completed", status=CampaignStatus.FAILED,
-                      duration_ms=_ms(start))  # fmt: skip
+        log.exception("campaign_completed", status=CampaignStatus.FAILED, format=fmt,
+                      retry_count=0, duration_ms=_ms(start))  # fmt: skip
         return CampaignStatus.FAILED.value
 
     # 3. Persist the outcome.

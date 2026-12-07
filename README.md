@@ -145,9 +145,13 @@ and migrations drift apart.
   One render per pod (`--concurrency=1`) lines up with KEDA scaling on queue length.
 * **Beat:** same image, command `celery -A worker.celery_app beat`, `replicas: 1`, never autoscaled.
   It writes its small `celerybeat-schedule` state file into `RENDER_SCRATCH_DIR`.
-* **Worker shutdown:** tasks are acknowledged late, so a pod killed mid-render gets its task redelivered.
-  Give pods a `terminationGracePeriodSeconds` longer than one render (60s+) so a scale-down usually
-  finishes the current task first.
+* **Worker shutdown:** tasks are acknowledged late, so a pod killed mid-render gets its task redelivered,
+  but only after Redis's 1 h visibility timeout. So a campaign run is capped at
+  `TASK_SOFT_TIME_LIMIT_SECONDS` (720 s, hard limit +60 s) and the worker pod's
+  `terminationGracePeriodSeconds` is 900 s: a scale-down always lets the current task finish.
+  `tests/test_heartbeat.py` fails if the two drift apart.
+* **Worker/Beat probes:** both processes touch a heartbeat file from their main loop
+  (`worker/heartbeat.py`); the probes check it is fresh (`find /tmp/sellorita-worker.heartbeat -mmin -2`).
 * **Rendering (REEL/STATIC_POST in real mode):** keep the spike's install block (HyperFrames
   0.9.72, `chrome-headless-shell`, GSAP at `/opt/vendor/gsap.min.js`), `/dev/shm` >= 512 MB and
   about 2 CPU / 2 GiB per pod. The worker already sets `HYPERFRAMES_NO_TELEMETRY=1` and
@@ -183,3 +187,42 @@ COPY services/api_gateway/requirements.txt .
 RUN pip install -r requirements.txt
 COPY services/api_gateway/app ./app
 ```
+
+## Deploying on the demo VM (Phase 2/3)
+
+Sized for one VirtualBox VM: **4 vCPU, 12 GB RAM, 50 GB disk, NAT**, Ubuntu 25.04, running K3s,
+Vault, Elasticsearch/Kibana and Jenkins side by side.
+
+* **Provision:** `ansible-playbook -i ansible/inventory.ini ansible/site.yml --ask-vault-pass`. Installs
+  K3s + KEDA + ingress-nginx, Vault (with a `vault-unseal` systemd unit, so Vault unseals itself after
+  every reboot), Elasticsearch/Kibana, Filebeat, and imports the Kibana dashboard
+  (`elk/sellorita-kibana-dashboard.ndjson`). If Vault data exists but its key file is gone, the role
+  stops; `-e vault_allow_reset=true` wipes and re-initializes it.
+* **Deploy (Jenkins Stage 5):** data layer → `db-migrate` Job with the new image →
+  `kubectl apply -k` of `k8s/kustomization.yaml` with the images pinned to `${BUILD_NUMBER}`. Every
+  manifest change (probes, resources, HPA, KEDA) is applied, not only the image tag. Deploys run on
+  `main` only.
+* **Jenkins credentials:** `dockerhub-creds` (username/password) and, for the real-LLM eval gate,
+  `openrouter-api-key` (Secret text). Stage 3a (mock smoke) runs on every build; Stage 3b runs the
+  3 TWEET golden cases against the real model when prompts, agents, the LLM client or `evals/`
+  changed, or when the job is built with `REAL_EVALS=true`.
+* **Capacity:** `agent-worker` requests 500m / 1 GiB and may use 2 CPU / 2 GiB while rendering
+  (`/dev/shm` counts against it); KEDA scales it 1 → 3 at 2 queued tasks per pod. The API HPA keeps
+  2-4 replicas. Each pod gets only the Vault secrets it uses (Beat gets none, the API no LLM key).
+* **LLM model:** the ConfigMap uses the paid Nemotron endpoint, so the key in Vault needs OpenRouter
+  credits. The `:free` variant is rate-limited and fails the load test.
+* **AppArmor:** most pods (and ingress-nginx) run with `appArmorProfile: Unconfined`. That was needed
+  on this Ubuntu 25.04 host, whose newer AppArmor policy conflicts with the container runtime of
+  K3s v1.30. Keep it while the VM stays on that combination; re-test without it after a K3s upgrade.
+
+### Load test (KEDA + Kibana demo)
+
+```bash
+kubectl get hpa,deploy -n sellorita -w            # second terminal: watch agent-worker 1 -> 3
+python scripts/load_test.py --count 15            # http://localhost by default
+python scripts/load_test.py --base-url http://localhost:8080 --formats TWEET   # cheaper run
+```
+
+It creates a shop with a product photo, sends 15 concurrent `POST /api/v1/campaigns/generate`
+(round-robin TWEET/STATIC_POST/REEL), prints accept latency, then polls until every campaign
+leaves QUEUED/PROCESSING. Exit 0 only if all reached `PENDING_REVIEW`.

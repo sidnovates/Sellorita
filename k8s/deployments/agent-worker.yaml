@@ -1,6 +1,12 @@
 # Celery + HyperFrames Agent Worker Deployment.
-# Scales 1 -> 5 via KEDA ScaledObject on the Redis `campaigns` queue.
+# Scales 1 -> 3 via KEDA ScaledObject on the Redis `campaigns` queue (no `replicas:` here:
+# KEDA's HPA owns the count, and re-applying this file must not reset it).
 # Mounts a 512Mi memory-backed /dev/shm volume required by headless Chromium rendering.
+#
+# Sized for the single-node demo VM (4 vCPU, 12 GB RAM, which also runs Jenkins,
+# Elasticsearch/Kibana and Vault): one render needs ~2 CPU / 2 GiB (docs/hyperframes_spike.md),
+# and the memory-backed /dev/shm is charged to this limit too, so 1 GiB would OOM on reels.
+# 3 replicas x 500m request still schedule next to everything else on 4 vCPU.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,7 +16,6 @@ metadata:
     app: agent-worker
     app.kubernetes.io/part-of: sellorita
 spec:
-  replicas: 1
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -39,8 +44,11 @@ spec:
           {{- end }}
     spec:
       serviceAccountName: sellorita-app
-      # Longer than a typical render so KEDA scale-down finishes in-flight tasks cleanly
-      terminationGracePeriodSeconds: 90
+      # On SIGTERM (KEDA scale-down, rollout) Celery stops taking tasks and finishes the
+      # current one. Must exceed the task's hard time limit (TASK_SOFT_TIME_LIMIT_SECONDS
+      # 720 + 60 = 780s); otherwise a killed task sits PROCESSING until Redis's 1h
+      # visibility timeout redelivers it, and its LLM calls are paid for twice.
+      terminationGracePeriodSeconds: 900
       securityContext:
         appArmorProfile:
           type: Unconfined
@@ -59,23 +67,26 @@ spec:
               mountPath: /dev/shm
           resources:
             requests:
-              cpu: "200m"
-              memory: "256Mi"
-            limits:
-              cpu: "1000m"
+              cpu: "500m"
               memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          # The worker touches this file every 15s from its main loop (worker/heartbeat.py),
+          # so a hung worker goes stale; a long render (in a child process) does not.
           readinessProbe:
             exec:
-              command: ["sh", "-c", "grep -qa celery /proc/[0-9]*/cmdline"]
+              command: ["sh", "-c", "find /tmp/sellorita-worker.heartbeat -mmin -1 | grep -q ."]
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             exec:
-              command: ["sh", "-c", "grep -qa celery /proc/[0-9]*/cmdline"]
-            initialDelaySeconds: 20
-            periodSeconds: 15
+              command: ["sh", "-c", "find /tmp/sellorita-worker.heartbeat -mmin -2 | grep -q ."]
+            initialDelaySeconds: 60
+            periodSeconds: 30
             timeoutSeconds: 5
+            failureThreshold: 3
       volumes:
         - name: dshm
           emptyDir:

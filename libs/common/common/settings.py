@@ -15,7 +15,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import quote_plus
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     reel_seconds: int = 10
     reel_quality: Literal["draft", "standard", "high"] = "standard"
     render_timeout_seconds: int = 300
+    # Whole-pipeline budget per campaign (Celery soft time limit; the hard limit is 60s
+    # more). Keep it below the worker pod's terminationGracePeriodSeconds (900s).
+    task_soft_time_limit_seconds: int = 720
     schedule_check_interval_seconds: int = 900  # Celery Beat: schedule_due_campaigns
 
     # --- Mock-mode knobs (only used when MOCK_MODE=true) ------------------------------
@@ -141,18 +144,28 @@ class Settings(BaseSettings):
         return f"redis://{auth}{self.redis_host}:{self.redis_port}/{db}"
 
     # --- Fail fast on missing configuration -------------------------------------------
-    @model_validator(mode="after")
-    def _check_required_secrets(self) -> Settings:
+    def require(self, *, db: bool = False, storage: bool = False, llm: bool = False) -> None:
+        """Raise if a secret this process needs is empty. Each entrypoint asks only for
+        what it uses (API: db + storage; worker: db + storage + llm; Beat and the
+        migration Job: db), so Vault injects every pod only the secrets it needs, and
+        e.g. the API pod never holds the LLM key.
+
+        DB/storage passwords are only enforced in staging/prod (the local stack has dev
+        defaults); the LLM key whenever real LLM calls are made (MOCK_MODE=false)."""
         missing: list[str] = []
-        if not self.mock_mode and not self.llm_api_key.get_secret_value():
+        if llm and not self.mock_mode and not self.llm_api_key.get_secret_value():
             missing.append("LLM_API_KEY (required when MOCK_MODE=false)")
         if self.app_env in ("staging", "prod"):
-            for name in ("postgres_password", "minio_root_user", "minio_root_password"):
-                if not getattr(self, name).get_secret_value():
-                    missing.append(name.upper())
+            names = (["postgres_password"] if db else []) + (
+                ["minio_root_user", "minio_root_password"] if storage else []
+            )
+            missing += [n.upper() for n in names if not getattr(self, n).get_secret_value()]
         if missing:
-            raise ValueError("Missing required configuration: " + ", ".join(missing))
-        return self
+            raise MissingConfigError("Missing required configuration: " + ", ".join(missing))
+
+
+class MissingConfigError(ValueError):
+    """A required secret or setting is empty (see `Settings.require`)."""
 
 
 @lru_cache

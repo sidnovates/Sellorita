@@ -1,6 +1,9 @@
 # Celery Beat Periodic Scheduler Deployment.
 # Must ALWAYS run as exactly 1 replica (`Recreate` strategy, never autoscaled)
 # so scheduled campaigns (`schedule_due_campaigns`) are never enqueued twice.
+#
+# No Vault secrets: Beat only publishes the periodic task to Redis (no password);
+# the agent-worker runs it against Postgres. Least privilege = nothing to inject.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,21 +24,7 @@ spec:
       labels:
         app: celery-beat
         app.kubernetes.io/part-of: sellorita
-      annotations:
-        vault.hashicorp.com/agent-inject: "true"
-        vault.hashicorp.com/role: "sellorita-app"
-        vault.hashicorp.com/agent-pre-populate-only: "true"
-        vault.hashicorp.com/agent-inject-secret-env: "secret/data/sellorita/prod"
-        vault.hashicorp.com/agent-inject-template-env: |
-          {{- with secret "secret/data/sellorita/prod" -}}
-          export POSTGRES_PASSWORD='{{ .Data.data.POSTGRES_PASSWORD }}'
-          export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
-          export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
-          export LLM_API_KEY='{{ .Data.data.LLM_API_KEY }}'
-          export NEWS_API_KEY='{{ .Data.data.NEWS_API_KEY }}'
-          {{- end }}
     spec:
-      serviceAccountName: sellorita-app
       securityContext:
         appArmorProfile:
           type: Unconfined
@@ -46,9 +35,7 @@ spec:
           envFrom:
             - configMapRef:
                 name: sellorita-config
-          command: ["/bin/sh", "-c"]
-          args:
-            - ". /vault/secrets/env && exec celery -A worker.celery_app beat --loglevel=info"
+          command: ["celery", "-A", "worker.celery_app", "beat", "--loglevel=info"]
           resources:
             requests:
               cpu: "50m"
@@ -56,15 +43,18 @@ spec:
             limits:
               cpu: "250m"
               memory: "256Mi"
+          # Beat touches this file on every scheduler loop, at least once a minute
+          # (worker/heartbeat.py: HeartbeatScheduler, beat_max_loop_interval=60).
           readinessProbe:
             exec:
-              command: ["sh", "-c", "grep -qa beat /proc/[0-9]*/cmdline"]
+              command: ["sh", "-c", "find /tmp/sellorita-beat.heartbeat -mmin -2 | grep -q ."]
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             exec:
-              command: ["sh", "-c", "grep -qa beat /proc/[0-9]*/cmdline"]
-            initialDelaySeconds: 20
-            periodSeconds: 15
+              command: ["sh", "-c", "find /tmp/sellorita-beat.heartbeat -mmin -3 | grep -q ."]
+            initialDelaySeconds: 60
+            periodSeconds: 30
             timeoutSeconds: 5
+            failureThreshold: 3
