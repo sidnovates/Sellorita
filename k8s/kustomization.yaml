@@ -1,0 +1,33 @@
+# Everything Jenkins (Stage 5) keeps in sync on every deploy: `kubectl apply -k`.
+# Jenkins wraps this in a throwaway overlay that pins the images to the build tag, so a
+# change to probes, resources, HPA/KEDA, services or statefulsets reaches the cluster
+# with the next build instead of only `kubectl set image`.
+#
+# Not included on purpose:
+# * jobs/db-migrate.yaml: Jenkins runs it (with the new image) before this apply, so the
+#   schema is migrated before new pods start. Jobs are immutable once created.
+# * logging/filebeat-daemonset.yaml and the Vault injector: cluster add-ons owned by
+#   Ansible (roles/elk, roles/hashicorp).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - vault/vault-rbac.yaml
+  - configmap.yaml
+  - services/postgres.yaml
+  - services/redis.yaml
+  - services/minio.yaml
+  - services/api-gateway.yaml
+  - services/frontend.yaml
+  - statefulsets/postgres.yaml
+  - statefulsets/redis.yaml
+  - statefulsets/minio.yaml
+  - jobs/minio-init.yaml
+  - deployments/api-gateway.yaml
+  - deployments/agent-worker.yaml
+  - deployments/celery-beat.yaml
+  - deployments/frontend.yaml
+  - autoscaling/api-hpa.yaml
+  - autoscaling/worker-keda-scaledobject.yaml
+  - ingress.yaml

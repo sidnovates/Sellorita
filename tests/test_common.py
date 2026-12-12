@@ -3,11 +3,10 @@
 import json
 
 import pytest
-from pydantic import ValidationError
 
 from common.logger import bind_context, clear_context, configure_logging, get_logger
 from common.schemas import CampaignFormat, CampaignState, CampaignStatus
-from common.settings import Settings
+from common.settings import MissingConfigError, Settings
 
 
 def make_settings(**overrides) -> Settings:
@@ -31,14 +30,22 @@ def test_secrets_are_masked_when_printed():
     assert "super-secret" not in str(s.model_dump())
 
 
-def test_real_mode_without_api_key_fails_fast():
-    with pytest.raises(ValidationError, match="LLM_API_KEY"):
-        make_settings(mock_mode=False)
+def test_real_mode_without_api_key_fails_fast_only_where_the_llm_is_used():
+    s = make_settings(mock_mode=False)  # loading settings alone never fails
+    with pytest.raises(MissingConfigError, match="LLM_API_KEY"):
+        s.require(llm=True)  # the worker
+    s.require(db=True, storage=True)  # the API pod does not need (or get) the LLM key
+    make_settings(mock_mode=True).require(llm=True)  # mock mode makes no LLM calls
 
 
-def test_prod_requires_storage_and_db_secrets():
-    with pytest.raises(ValidationError, match="POSTGRES_PASSWORD"):
-        make_settings(app_env="prod")
+def test_prod_requires_only_the_secrets_each_process_asks_for():
+    s = make_settings(app_env="prod", postgres_password="pw")
+    s.require(db=True)  # migration Job: DB password only
+    with pytest.raises(MissingConfigError, match="MINIO_ROOT_USER, MINIO_ROOT_PASSWORD"):
+        s.require(db=True, storage=True)
+    with pytest.raises(MissingConfigError, match="POSTGRES_PASSWORD"):
+        make_settings(app_env="prod").require(db=True)
+    make_settings(app_env="local").require(db=True, storage=True)  # dev defaults are fine
 
 
 def test_logs_are_single_line_json_with_bound_context(capsys):

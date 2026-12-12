@@ -15,18 +15,26 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from celery.signals import setup_logging, worker_process_init
+from celery.signals import setup_logging, worker_init, worker_process_init
 
 from common import db
-from common.logger import configure_logging
+from common.logger import configure_logging, get_logger
 from common.queue import SCHEDULE_DUE_CAMPAIGNS_TASK, create_celery_app
 from common.settings import get_settings
+from worker.heartbeat import WorkerHeartbeat
 
 configure_logging(service_name="agent-worker")
+log = get_logger(__name__)
 
 settings = get_settings()
 celery_app = create_celery_app("agent-worker")
+# Liveness/readiness heartbeat file for the K8s probes (see worker/heartbeat.py).
+celery_app.steps["worker"].add(WorkerHeartbeat)
 celery_app.conf.update(
+    # Same scheduler as the default, plus a heartbeat file touched on every loop; the
+    # loop runs at least once a minute so the Beat probe can tell a hung process.
+    beat_scheduler="worker.heartbeat:HeartbeatScheduler",
+    beat_max_loop_interval=60,
     include=["worker.tasks"],  # modules whose @task functions the worker registers
     # Keep our JSON logging; by default Celery replaces the root logger's handlers.
     worker_hijack_root_logger=False,
@@ -47,6 +55,24 @@ celery_app.conf.update(
 def _use_structlog(**_: object) -> None:
     """Connecting to this signal stops Celery from configuring logging itself."""
     configure_logging(service_name="agent-worker")
+
+
+def _require_or_exit(**needs: bool) -> None:
+    """Stop the process with a clear message when a secret it needs is missing.
+    SystemExit, because Celery logs and swallows ordinary exceptions from signal handlers."""
+    try:
+        get_settings().require(**needs)
+    except ValueError as exc:
+        log.critical("missing_configuration", error=str(exc))
+        raise SystemExit(str(exc)) from exc
+
+
+@worker_init.connect
+def _check_worker_config(**_: object) -> None:
+    # Only the worker calls the LLM, so only its pod is given LLM_API_KEY.
+    # Beat needs no secrets at all: it only publishes `schedule_due_campaigns` to Redis,
+    # and the worker runs it against Postgres.
+    _require_or_exit(db=True, storage=True, llm=True)
 
 
 @worker_process_init.connect

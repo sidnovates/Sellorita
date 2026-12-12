@@ -240,6 +240,11 @@ def main(argv: list[str] | None = None) -> int:
 
     configure_logging(service_name="evals", level="INFO" if args.verbose else "WARNING")
     settings = get_settings()
+    try:
+        settings.require(db=True, storage=True, llm=True)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     cases = json.loads(args.golden_set.read_text(encoding="utf-8"))["cases"]
     if args.formats:

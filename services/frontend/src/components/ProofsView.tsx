@@ -33,6 +33,25 @@ const FAST_POLL_MS = 3000;
 // before the card moves to Approved / Failed & rejected.
 const LINGER_MS = 2200;
 const SLOW_POLL_MS = 20000;
+// The API signs a fresh presigned URL on every list call (valid 1 h). Swapping a playing
+// <video>'s src restarts it, so keep the first URL per output object and only take a new
+// one well before the old one expires.
+const MEDIA_URL_REUSE_MS = 50 * 60 * 1000;
+
+type MediaCache = Map<string, { key: string; url: string; at: number }>;
+
+function keepMediaUrls(list: Campaign[], cache: MediaCache): Campaign[] {
+  const now = Date.now();
+  return list.map((c) => {
+    if (!c.minio_output_key || !c.media_url) return c;
+    const hit = cache.get(c.id);
+    if (hit && hit.key === c.minio_output_key && now - hit.at < MEDIA_URL_REUSE_MS) {
+      return hit.url === c.media_url ? c : { ...c, media_url: hit.url };
+    }
+    cache.set(c.id, { key: c.minio_output_key, url: c.media_url, at: now });
+    return c;
+  });
+}
 
 interface Props {
   shop: Shop;
@@ -46,12 +65,13 @@ export function ProofsView({ shop, onError, onInfo }: Props) {
   const [generating, setGenerating] = useState<CampaignFormat | null>(null);
   const [lingering, setLingering] = useState<Set<string>>(new Set());
   const timers = useRef<number[]>([]);
+  const mediaUrls = useRef<MediaCache>(new Map());
 
   useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
 
   const refresh = useCallback(async () => {
     try {
-      setCampaigns(await api.listCampaigns(shop.id));
+      setCampaigns(keepMediaUrls(await api.listCampaigns(shop.id), mediaUrls.current));
     } catch (e) {
       onError((e as Error).message);
     }
@@ -103,7 +123,8 @@ export function ProofsView({ shop, onError, onInfo }: Props) {
         });
       }, LINGER_MS),
     );
-    setCampaigns((list) => list?.map((c) => (c.id === updated.id ? updated : c)) ?? null);
+    const [stable] = keepMediaUrls([updated], mediaUrls.current);
+    setCampaigns((list) => list?.map((c) => (c.id === updated.id ? stable : c)) ?? null);
   }
 
   return (

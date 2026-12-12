@@ -15,10 +15,13 @@ from pathlib import Path
 
 from alembic.config import main as alembic_main
 
+from common.settings import get_settings
+
 ALEMBIC_INI = Path(__file__).with_name("alembic.ini")
 
 
 def main(argv: list[str] | None = None) -> None:
+    get_settings().require(db=True)  # the migration Job only needs the DB password
     args = sys.argv[1:] if argv is None else argv
     alembic_main(argv=["-c", str(ALEMBIC_INI), *(args or ["upgrade", "head"])])
 
