@@ -893,6 +893,23 @@ textarea {
   font-size: 11px;
 }
 
+.logo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.logo-preview {
+  max-height: 56px;
+  max-width: 200px;
+  object-fit: contain;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  background: #fff;
+  outline: 1px solid rgba(0, 0, 0, 0.1);
+}
+
 .dropzone {
   border: 1.5px dashed var(--rule-strong);
   border-radius: var(--r-md);

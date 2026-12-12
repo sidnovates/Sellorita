@@ -32,12 +32,15 @@ export interface Shop {
   brand_font: string;
   tone: string;
   logo_minio_key: string | null;
+  logo_url: string | null;
   schedule_frequency: ScheduleFrequency;
   created_at: string;
   products: Asset[];
 }
 
-export type ShopInput = Omit<Shop, "id" | "created_at" | "products" | "logo_minio_key">;
+export type ShopInput = Omit<
+  Shop, "id" | "created_at" | "products" | "logo_minio_key" | "logo_url"
+>;
 
 export interface Campaign {
   id: string;
@@ -87,6 +90,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     throw new ApiError(response.status, await errorMessage(response));
   }
+  if (response.status === 204) return undefined as T; // No Content: nothing to parse
   return (await response.json()) as T;
 }
 
@@ -121,6 +125,12 @@ export const api = {
     if (discount) form.append("discount", discount);
     return request<Asset>(`/shops/${shopId}/assets`, { method: "POST", body: form });
   },
+  uploadLogo: (shopId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<Shop>(`/shops/${shopId}/logo`, { method: "PUT", body: form });
+  },
+  deleteLogo: (shopId: string) => request<void>(`/shops/${shopId}/logo`, { method: "DELETE" }),
 
   listCampaigns: (shopId: string) => request<Campaign[]>(`/shops/${shopId}/campaigns?limit=100`),
   generate: (shopId: string, format: CampaignFormat) =>

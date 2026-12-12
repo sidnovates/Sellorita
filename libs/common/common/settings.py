@@ -96,6 +96,12 @@ class Settings(BaseSettings):
     # "template": the LLM fills the slots of our designed layouts (polished even with a
     # small model); "freeform": the LLM writes the HTML/CSS/GSAP itself.
     visual_mode: Literal["template", "freeform"] = "template"
+    # Product cutouts (worker/renderers/photo.py): U^2-Net "silueta" ONNX model, baked
+    # into the worker image. A missing file just means no cutouts.
+    photo_cutout: bool = True
+    cutout_model_path: str = "/opt/models/silueta.onnx"
+    # Reels get a generated music bed (worker/renderers/music.py), muxed in by FFmpeg.
+    reel_music: bool = True
     reel_seconds: int = Field(default=10, ge=5, le=60)
     reel_quality: Literal["draft", "standard", "high"] = "standard"
     render_timeout_seconds: int = 300

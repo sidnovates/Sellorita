@@ -3,3 +3,7 @@
 # System packages (image only): ffmpeg/ffprobe, Node.js + HyperFrames, Chromium libs.
 langgraph>=1.2,<2
 httpx>=0.27,<1  # LLM calls (worker/llm/client.py)
+# Product photos (worker/renderers/photo.py) and Reel music (worker/renderers/music.py)
+pillow>=10,<12
+numpy>=1.26,<3
+onnxruntime>=1.18,<2

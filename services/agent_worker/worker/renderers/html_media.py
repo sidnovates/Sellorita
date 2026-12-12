@@ -40,6 +40,12 @@ from common.logger import get_logger
 from common.settings import get_settings
 from common.storage import get_storage
 from worker.renderers.mock_media import RenderError, probe
+from worker.renderers.photo import (
+    PreparedLogo,
+    PreparedPhoto,
+    prepare_logo,
+    prepare_product_photo,
+)
 
 log = get_logger(__name__)
 
@@ -99,6 +105,54 @@ def _base_css(width: int, height: int, primary: str, secondary: str, font: str) 
     """
 
 
+# Named animation presets for freeform Reels. A small model writes `enter("#hook", "pop",
+# 0.2)` far more reliably than a correct GSAP vars object with eases and positions, and
+# every preset is a tuned motion (prompts/reel/v2.md lists them).
+PRESETS_JS = r"""
+const FX = {
+  fade: { opacity: 0 },
+  rise: { opacity: 0, y: 140 },
+  drop: { opacity: 0, y: -140 },
+  pop: { opacity: 0, scale: 0.4, ease: "back.out(2)" },
+  zoom: { opacity: 0, scale: 1.5 },
+  spin: { opacity: 0, scale: 0.3, rotation: -160, ease: "back.out(1.7)" },
+  "slide-left": { x: -1200, ease: "power4.out" },
+  "slide-right": { x: 1200, ease: "power4.out" },
+  wipe: { clipPath: "inset(0% 100% 0% 0%)", ease: "power3.inOut" },
+};
+function enter(sel, kind, at, duration) {
+  tl.from(sel, Object.assign({ duration: duration || 0.7, ease: "power3.out" },
+    FX[kind] || FX.fade), at);
+}
+function exit(sel, kind, at, duration) {
+  var v = Object.assign({ duration: duration || 0.45 }, FX[kind] || FX.fade, { ease: "power2.in" });
+  if (kind === "wipe") v.clipPath = "inset(0% 0% 0% 100%)";
+  tl.to(sel, v, at);
+}
+function words(sel, at, stagger) {
+  document.querySelectorAll(sel).forEach(function (el) {
+    el.innerHTML = el.textContent.trim().split(/\s+/).map(function (w) {
+      return '<span style="display:inline-block">' + w.replace(/</g, "&lt;") + "</span>";
+    }).join(" ");
+  });
+  tl.from(sel + " > span", { y: 90, opacity: 0, duration: 0.5, ease: "back.out(1.7)",
+    stagger: stagger || 0.1 }, at);
+}
+function pulse(sel, at, times) {
+  tl.to(sel, { scale: 1.07, duration: 0.25, yoyo: true, repeat: (times || 2) * 2 - 1,
+    ease: "sine.inOut" }, at);
+}
+function kenburns(sel, from, to) {
+  tl.fromTo(sel, { scale: 1 }, { scale: 1.15, x: -30, duration: to - from, ease: "none" }, from);
+}
+function float(sel, from, to) {
+  tl.fromTo(sel, { y: 20 }, { y: -20, duration: (to - from) / 2, yoyo: true, repeat: 1,
+    ease: "sine.inOut" }, from);
+}
+"""
+PRESET_CALL = re.compile(r"\b(?:tl\.|enter\(|exit\(|words\(|pulse\(|kenburns\(|float\()")
+
+
 # --- 2. The templates ------------------------------------------------------------------------
 
 
@@ -125,6 +179,7 @@ def build_reel_html(
 <script src="gsap.min.js"></script>
 <script>
 const tl = gsap.timeline({{ paused: true }});
+{PRESETS_JS}
 {timeline_js}
 window.__timelines = window.__timelines || {{}};
 window.__timelines[{json.dumps(COMPOSITION_ID)}] = tl;
@@ -159,14 +214,28 @@ def build_post_html(
 # --- 3. Preparing the job folder -----------------------------------------------------------
 
 
-def stage_product_image(job_dir: Path, asset_keys: list[str]) -> str | None:
-    """Download the featured product photo next to index.html; returns its file name."""
+def stage_product_image(job_dir: Path, asset_keys: list[str]) -> PreparedPhoto | None:
+    """Download the featured product photo and prepare it next to index.html (oriented,
+    resized, graded, plus a cutout when one looks clean; see photo.py)."""
     if not asset_keys:
         return None
     suffix = Path(asset_keys[0]).suffix.lower() or ".jpg"
-    name = f"product{suffix}"
-    get_storage().download_file(asset_keys[0], job_dir / name)
-    return name
+    original = job_dir.parent / f"original{suffix}"  # outside the composition folder
+    get_storage().download_file(asset_keys[0], original)
+    return prepare_product_photo(original, job_dir)
+
+
+def stage_logo(job_dir: Path, logo_key: str | None) -> PreparedLogo | None:
+    """Download the shop's logo and prepare logo.png next to index.html."""
+    if not logo_key:
+        return None
+    original = job_dir.parent / f"logo-original{Path(logo_key).suffix.lower()}"
+    try:
+        get_storage().download_file(logo_key, original)
+    except Exception as exc:  # a missing logo must not fail the campaign
+        log.warning("logo_missing", key=logo_key, error=str(exc))
+        return None
+    return prepare_logo(original, job_dir)
 
 
 def stage_gsap(job_dir: Path) -> None:

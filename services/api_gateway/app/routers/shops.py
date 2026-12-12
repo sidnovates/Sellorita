@@ -1,4 +1,4 @@
-"""Shop profile, product photo upload, and the shop's campaign list (review queue)."""
+"""Shop profile, logo and product photo uploads, and the shop's campaign list."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from common.schemas import (
     ShopResponse,
     ShopUpdate,
 )
-from common.storage import Storage, product_image_key
+from common.storage import Storage, logo_key, product_image_key
 
 router = APIRouter(prefix="/shops", tags=["shops"])
 log = get_logger(__name__)
@@ -42,6 +42,27 @@ def sniff_image(data: bytes) -> tuple[str, str] | None:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp", "image/webp"
     return None
+
+
+def shop_response(shop: Shop, storage: Storage) -> ShopResponse:
+    response = ShopResponse.model_validate(shop)
+    response.products = [asset_response(p, storage) for p in shop.products]
+    if shop.logo_minio_key:
+        response.logo_url = storage.presigned_url(shop.logo_minio_key)
+    return response
+
+
+async def read_image_upload(file: UploadFile) -> tuple[bytes, str, str]:
+    """The upload's bytes, extension and content type; 413/415 if too big or no image."""
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "File larger than 10 MB")
+    sniffed = sniff_image(data)
+    if sniffed is None:
+        raise HTTPException(
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Upload a JPEG, PNG or WebP image"
+        )
+    return data, *sniffed
 
 
 def asset_response(product: ProductOffer, storage: Storage) -> AssetResponse:
@@ -80,12 +101,7 @@ async def list_shops(session: DbSession, storage: StorageDep) -> list[ShopRespon
     shops = await session.scalars(
         select(Shop).options(selectinload(Shop.products)).order_by(Shop.created_at.desc())
     )
-    responses = []
-    for shop in shops:
-        response = ShopResponse.model_validate(shop)
-        response.products = [asset_response(p, storage) for p in shop.products]
-        responses.append(response)
-    return responses
+    return [shop_response(shop, storage) for shop in shops]
 
 
 @router.patch("/{shop_id}")
@@ -130,10 +146,7 @@ async def list_shop_campaigns(
 
 @router.get("/{shop_id}")
 async def get_shop(shop_id: uuid.UUID, session: DbSession, storage: StorageDep) -> ShopResponse:
-    shop = await get_shop_or_404(session, shop_id)
-    response = ShopResponse.model_validate(shop)
-    response.products = [asset_response(p, storage) for p in shop.products]
-    return response
+    return shop_response(await get_shop_or_404(session, shop_id), storage)
 
 
 @router.post(
@@ -152,15 +165,7 @@ async def upload_asset(
     await get_shop_or_404(session, shop_id)
     bind_context(shop_id=str(shop_id))
 
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "File larger than 10 MB")
-    sniffed = sniff_image(data)
-    if sniffed is None:
-        raise HTTPException(
-            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Upload a JPEG, PNG or WebP image"
-        )
-    ext, content_type = sniffed
+    data, ext, content_type = await read_image_upload(file)
 
     # The ID is generated before the INSERT, so the object key is known up front.
     product = ProductOffer(
@@ -180,3 +185,38 @@ async def upload_asset(
 
     log.info("asset_uploaded", product_id=str(product.id), size_bytes=len(data), type=ext)
     return asset_response(product, storage)
+
+
+@router.put(
+    "/{shop_id}/logo",
+    responses={413: {"description": "File too large"}, 415: {"description": "Not an image"}},
+)
+async def upload_logo(
+    shop_id: uuid.UUID,
+    session: DbSession,
+    storage: StorageDep,
+    file: Annotated[UploadFile, File(description="Logo (PNG with transparency is best)")],
+) -> ShopResponse:
+    """Set or replace the shop's logo; posts and Reels show it next to the shop name."""
+    shop = await get_shop_or_404(session, shop_id)
+    bind_context(shop_id=str(shop_id))
+    data, ext, content_type = await read_image_upload(file)
+
+    old_key, new_key = shop.logo_minio_key, logo_key(shop_id, ext)
+    await asyncio.to_thread(storage.upload_bytes, new_key, data, content_type)
+    shop.logo_minio_key = new_key
+    await session.commit()
+    if old_key and old_key != new_key:  # e.g. logo.jpg replaced by logo.png
+        await asyncio.to_thread(storage.delete, old_key)
+    log.info("logo_uploaded", size_bytes=len(data), type=ext)
+    return shop_response(shop, storage)
+
+
+@router.delete("/{shop_id}/logo", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_logo(shop_id: uuid.UUID, session: DbSession, storage: StorageDep) -> None:
+    shop = await get_shop_or_404(session, shop_id)
+    old_key, shop.logo_minio_key = shop.logo_minio_key, None
+    await session.commit()
+    if old_key:
+        await asyncio.to_thread(storage.delete, old_key)
+    log.info("logo_deleted", shop_id=str(shop_id))

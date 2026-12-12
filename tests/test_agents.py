@@ -565,9 +565,34 @@ def test_real_mode_static_post_fills_a_designed_layout(
     assert 'src: url("fonts/poppins-latin-800-normal.woff2")' in html  # real Poppins
     assert "--bg: #7B3F00" in html and 'src="product.jpg"' in html
     prompt = fake_llm.user_prompt("PostLayoutOut")
-    assert "A product photo is available." in prompt and "- split:" in prompt
+    assert "A product photo is available" in prompt and "- showcase:" in prompt
     agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]
     assert "StaticPostAgent" in agents
+
+
+def test_shop_logo_is_staged_and_shown_next_to_the_name(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    import io
+
+    from PIL import Image
+
+    from common.storage import get_storage, logo_key
+
+    buffer = io.BytesIO()
+    Image.new("RGBA", (300, 120), (200, 30, 30, 255)).save(buffer, "PNG")
+    key = logo_key(shop.id, "png")
+    get_storage().upload_bytes(key, buffer.getvalue(), "image/png")
+    with session_scope() as session:
+        session.get(Shop, shop.id).logo_minio_key = key
+
+    seen, _ = fake_renderers
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    assert "logo.png" in seen[0]["files"]
+    assert '<span class="logo-chip "><img src="logo.png"' in seen[0]["html"]
 
 
 def test_real_mode_reel_fills_an_animated_layout(

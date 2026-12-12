@@ -42,6 +42,10 @@ class Brand:
     fonts: FontPair
     font_css: str  # @font-face rules for the staged font files
     photo: str | None  # file name next to index.html
+    cutout: str | None = None  # transparent PNG of just the product (photo.py)
+    focus: tuple[float, float] = (50.0, 50.0)  # product centre in the photo, %
+    logo: str | None = None  # logo.png next to index.html
+    logo_on_dark: bool = False  # a light logo: put it on a dark chip
 
 
 @dataclass(frozen=True)
@@ -159,6 +163,21 @@ html, body { overflow: hidden; background: var(--bg); }
 .mono { position: absolute; font-family: var(--display); font-weight: var(--display-weight);
   line-height: 1; text-align: center; }
 .script { font-family: var(--accent-font); font-weight: var(--accent-weight); }
+.mark { display: inline-flex; align-items: center; gap: 18px; max-width: 100%; min-width: 0; }
+.mark .shop { min-width: 0; }
+.logo-chip { flex: none; display: inline-flex; align-items: center; justify-content: center;
+  height: 64px; padding: 8px 14px; border-radius: 16px; background: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(0,0,0,.16); }
+.logo-chip.on-dark { background: #161616; }
+.logo-chip img { display: block; height: 100%; width: auto; max-width: 220px; object-fit: contain; }
+.logo-end { height: 190px; padding: 20px 30px; border-radius: 32px; }
+.logo-end img { max-width: 560px; }
+.cutout { position: absolute; display: block; object-fit: contain;
+  filter: drop-shadow(0 28px 34px rgba(0,0,0,.34)); }
+.floor { position: absolute; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(0,0,0,.32), transparent); }
+.vignette { position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 42%, transparent 52%, rgba(0,0,0,.30) 100%); }
 """
 
 # Shrinks every [data-fit] element until it fits: no taller than its data-h (px) and no
@@ -224,10 +243,38 @@ html, body, #stage {{ width: {width}px; height: {height}px; }}
 """
 
 
-def _photo_or(brand: Brand, element_id: str, fallback: str, extra: str = "") -> str:
-    if brand.photo:
-        return f'<img id="{element_id}" class="photo" src="{esc(brand.photo)}" alt=""{extra}>'
-    return fallback
+def _img(brand: Brand, element_id: str = "") -> str:
+    """The product photo, cropped around the product (object-position = its centre)."""
+    x, y = brand.focus
+    ident = f' id="{element_id}"' if element_id else ""
+    return (f'<img{ident} class="photo" src="{esc(brand.photo or "")}" alt="" '
+            f'style="object-position:{x:g}% {y:g}%">')  # fmt: skip
+
+
+def _photo_or(brand: Brand, element_id: str, fallback: str) -> str:
+    return _img(brand, element_id) if brand.photo else fallback
+
+
+def _cutout(brand: Brand, element_id: str) -> str:
+    return f'<img id="{element_id}" class="cutout" src="{esc(brand.cutout or "")}" alt="">'
+
+
+def _mark(brand: Brand) -> str:
+    """Shop name, led by its logo on a chip when the shop uploaded one."""
+    name = f'<span class="shop">{esc(brand.name)}</span>'
+    if not brand.logo:
+        return name
+    return f'<span class="mark">{_logo_chip(brand)}{name}</span>'
+
+
+def _logo_chip(brand: Brand, cls: str = "") -> str:
+    tone = " on-dark" if brand.logo_on_dark else ""
+    return (f'<span class="logo-chip{tone} {cls}"><img src="{esc(brand.logo or "")}" '
+            f'alt=""></span>')  # fmt: skip
+
+
+def _end_logo(brand: Brand) -> str:
+    return _logo_chip(brand, "logo-end") if brand.logo else ""
 
 
 def _badge(text: str, element_id: str, diameter: int, extra_class: str = "") -> str:
@@ -287,12 +334,14 @@ def post_photo_hero(c: PostCopy, b: Brand) -> tuple[str, str]:
 #headline { width: 960px; max-height: 390px; }
 #sub { font-size: 34px; max-width: 880px; max-height: 92px; }
 #cta { margin-top: 8px; }
+#copy .display { text-shadow: 0 2px 28px color-mix(in srgb, var(--bg) 70%, transparent); }
 """
     art = f'<div id="art"><div class="mono">{monogram(b.name)}</div></div>'
     body = f"""
 {_photo_or(b, "photo", art)}
+{'<div class="vignette"></div>' if b.photo else ""}
 <div id="scrim"></div>
-<div id="top"><span class="shop">{esc(b.name)}</span></div>
+<div id="top">{_mark(b)}</div>
 {_badge(c.badge, "badge", 250)}
 <div id="copy">
   {_headline(c.headline, c.emphasis, b, (960, 390), lo=56, hi=150)}
@@ -323,7 +372,7 @@ def post_split(c: PostCopy, b: Brand) -> tuple[str, str]:
     art = f'<div id="art"><div class="mono">{monogram(b.name)}</div></div>'
     body = f"""
 {_photo_or(b, "photo", art)}
-<div id="shopline" class="abs"><span class="shop">{esc(b.name)}</span></div>
+<div id="shopline" class="abs">{_mark(b)}</div>
 <div id="copy">
   {_headline(c.headline, c.emphasis, b, (460, 470), lo=46, hi=120)}
   {_sub(c.subline, 160)}
@@ -351,6 +400,8 @@ def post_offer_burst(c: PostCopy, b: Brand) -> tuple[str, str]:
 #photo, #disc {{ right: 60px; top: 300px; width: 560px; height: 560px; border-radius: 50%;
   border: 14px solid var(--accent); box-shadow: 0 30px 70px rgba(0,0,0,.28); }}
 #disc {{ position: absolute; background: var(--bg-2); }}
+#product {{ right: 40px; top: 210px; width: 600px; height: 620px; z-index: 3;
+  object-position: 50% 100%; }}
 #disc .mono {{ inset: 0; top: 70px; font-size: 360px; color: var(--soft); }}
 #burst-wrap {{ position: absolute; left: 50px; top: 330px; width: 430px; height: 430px;
   filter: drop-shadow(0 18px 28px rgba(0,0,0,.3)); z-index: 4; }}
@@ -363,27 +414,29 @@ def post_offer_burst(c: PostCopy, b: Brand) -> tuple[str, str]:
 #headline {{ position: absolute; left: 60px; top: 60px; width: 960px; max-height: 230px; }}
 #sub {{ position: absolute; left: 60px; bottom: 156px; width: 560px; font-size: 30px;
   max-height: 120px; }}
-#cta {{ position: absolute; left: 60px; bottom: 60px; max-width: 560px; }}
-#shopname {{ position: absolute; right: 60px; bottom: 74px; max-width: 360px;
-  text-align: right; color: var(--muted); }}
+#cta {{ position: absolute; left: 60px; bottom: 60px; max-width: 500px; }}
+#shopname {{ position: absolute; right: 60px; bottom: 70px; max-width: 440px;
+  display: flex; justify-content: flex-end; color: var(--muted); }}
 """
-    disc = f'<div id="disc"><div class="mono">{monogram(b.name)}</div></div>'
+    mono = "" if b.cutout else f'<div class="mono">{monogram(b.name)}</div>'
+    disc = f'<div id="disc">{mono}</div>'
     size = badge_size(burst_text, 330)
     burst = (f'<div id="burst-wrap"><div id="burst"><span data-fit="22" data-h="210" '
              f'style="font-size:{size}px">{esc(burst_text)}</span></div></div>')  # fmt: skip
     body = f"""
 <div id="rings"></div>
-{_photo_or(b, "photo", disc)}
+{disc if b.cutout else _photo_or(b, "photo", disc)}
+{_cutout(b, "product") if b.cutout else ""}
 {burst}
 {_headline(c.headline, c.emphasis if c.badge else "", b, (960, 230), lo=48, hi=110)}
 {_sub(c.subline, 120)}
 {_cta(c.cta)}
-<div id="shopname" class="shop">{esc(b.name)}</div>"""
+<div id="shopname">{_mark(b)}</div>"""
     return css, body
 
 
 def post_poster(c: PostCopy, b: Brand) -> tuple[str, str]:
-    narrow = bool(b.photo)
+    narrow = bool(b.photo or b.cutout)
     sub_w = 580 if narrow else (740 if c.badge.strip() else 960)
     css = f"""
 #dots {{ position: absolute; right: 60px; top: 56px; width: 280px; height: 200px;
@@ -399,6 +452,8 @@ def post_poster(c: PostCopy, b: Brand) -> tuple[str, str]:
 #photo {{ right: 60px; bottom: 60px; width: 310px; height: 310px; border-radius: 50%;
   border: 10px solid var(--accent); transform: rotate(-6deg);
   box-shadow: 0 20px 50px rgba(0,0,0,.25); }}
+#product {{ right: 40px; bottom: 50px; width: 380px; height: 400px;
+  object-position: 50% 100%; }}
 #sub {{ position: absolute; left: 60px; bottom: 170px; width: {sub_w}px;
   font-size: 32px; max-height: 124px; }}
 #cta {{ position: absolute; left: 60px; bottom: 60px; max-width: 580px; }}
@@ -408,9 +463,9 @@ def post_poster(c: PostCopy, b: Brand) -> tuple[str, str]:
     body = f"""
 <div id="blob"></div>
 <div id="dots"></div>
-<div id="shopline" class="abs"><span class="shop">{esc(b.name)}</span></div>
+<div id="shopline" class="abs">{_mark(b)}</div>
 {_headline(c.headline, c.emphasis, b, (960, 500), lo=60, hi=190, cls="tag")}
-{_photo_or(b, "photo", "")}
+{_cutout(b, "product") if b.cutout else _photo_or(b, "photo", "")}
 {_sub(c.subline, 124)}
 {_cta(c.cta)}
 {_badge(c.badge, "badge", 180)}"""
@@ -442,7 +497,7 @@ def post_polaroid(c: PostCopy, b: Brand) -> tuple[str, str]:
   justify-content: center; }
 """
     if b.photo:
-        picture = f'<img class="photo" src="{esc(b.photo)}" alt="">'
+        picture = _img(b)
     else:
         picture = f'<div class="fill"><div class="mono">{monogram(b.name)}</div></div>'
     body = f"""
@@ -467,8 +522,8 @@ def post_frame(c: PostCopy, b: Brand) -> tuple[str, str]:
   border-radius: 210px 210px 0 0; }
 #arch { position: absolute; background: linear-gradient(160deg, var(--bg-2), var(--soft)); }
 #arch .mono { left: 0; right: 0; top: 230px; font-size: 300px; color: var(--bg); opacity: .7; }
-#shop { position: absolute; left: 96px; top: 112px; width: 440px; letter-spacing: .3em;
-  font-size: 22px; color: var(--muted); }
+#shop { position: absolute; left: 96px; top: 100px; width: 440px; }
+#shop .shop { letter-spacing: .3em; font-size: 22px; color: var(--muted); }
 #headline { position: absolute; left: 96px; top: 176px; width: 450px; max-height: 450px; }
 #rule { position: absolute; left: 96px; top: 662px; width: 90px; height: 3px;
   background: var(--accent); }
@@ -485,12 +540,51 @@ def post_frame(c: PostCopy, b: Brand) -> tuple[str, str]:
     body = f"""
 <div id="frame"></div>
 {_photo_or(b, "photo", arch)}
-<div id="shop" class="shop">{esc(b.name)}</div>
+<div id="shop">{_mark(b)}</div>
 {_headline(c.headline, c.emphasis, b, (450, 450), lo=44, hi=110)}
 <div id="rule"></div>
 {_sub(c.subline, 150)}
 {_cta(c.cta)}
 {_badge(c.badge, "badge", 180)}"""
+    return css, body
+
+
+def post_showcase(c: PostCopy, b: Brand) -> tuple[str, str]:
+    css = """
+#halo { position: absolute; left: 400px; top: 150px; width: 780px; height: 780px;
+  border-radius: 50%; background: radial-gradient(circle at 40% 35%, var(--soft),
+  var(--bg-2) 70%); }
+#ring { position: absolute; left: 450px; top: 200px; width: 680px; height: 680px;
+  border-radius: 50%; border: 3px dashed color-mix(in srgb, var(--accent) 60%, transparent); }
+#floor { left: 520px; top: 840px; width: 520px; height: 70px; }
+#product { left: 500px; top: 170px; width: 560px; height: 700px; object-position: 50% 100%; }
+#photo, #art { left: 500px; top: 250px; width: 580px; height: 580px; border-radius: 50%;
+  border: 12px solid var(--accent); }
+#art { position: absolute; background: var(--accent); }
+#art .mono { inset: 0; top: 90px; font-size: 380px; color: var(--on-accent); opacity: .5; }
+#shopline { left: 60px; top: 64px; max-width: 600px; }
+#copy { position: absolute; left: 60px; top: 150px; width: 470px; height: 700px;
+  display: flex; flex-direction: column; justify-content: center; gap: 28px; }
+#sub { font-size: 31px; }
+#cta { position: absolute; left: 60px; bottom: 64px; max-width: 470px; }
+#badge { right: 60px; top: 60px; width: 210px; height: 210px; transform: rotate(10deg); }
+"""
+    if b.cutout:
+        product = f'<div id="floor" class="floor"></div>{_cutout(b, "product")}'
+    else:
+        art = f'<div id="art"><div class="mono">{monogram(b.name)}</div></div>'
+        product = _photo_or(b, "photo", art)
+    body = f"""
+<div id="halo"></div>
+<div id="ring"></div>
+{product}
+<div id="shopline" class="abs">{_mark(b)}</div>
+<div id="copy">
+  {_headline(c.headline, c.emphasis, b, (470, 470), lo=46, hi=120)}
+  {_sub(c.subline, 160)}
+</div>
+{_cta(c.cta)}
+{_badge(c.badge, "badge", 210)}"""
     return css, body
 
 
@@ -514,6 +608,9 @@ POST_LAYOUTS: dict[str, Layout] = {
                        "below. Warm and personal: cafes, bakeries, gifts.", post_polaroid),
     "frame": Layout("Elegant editorial frame with an arch-shaped photo window. Premium, "
                     "calm, refined brands.", post_frame),
+    "showcase": Layout("The product cut out and floating on a glowing stage next to the text, "
+                       "like a studio product ad. Best when a cutout is available.",
+                       post_showcase),
 }  # fmt: skip
 
 
@@ -564,6 +661,7 @@ REEL_BASE_CSS = """
 .w { display: inline-block; }
 .cta { font-size: 56px; }
 .shop { font-size: 32px; }
+.mark .logo-chip { height: 86px; padding: 10px 18px; border-radius: 20px; }
 """
 
 
@@ -584,6 +682,10 @@ def reel_kinetic(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
 #card .fill { width: 100%; height: 100%; background: var(--accent); display: flex;
   align-items: center; justify-content: center; }
 #card .fill .mono { position: static; font-size: 520px; color: var(--on-accent); }
+#card.cut { overflow: visible; box-shadow: none;
+  background: radial-gradient(circle at 50% 42%, var(--soft), var(--bg-2) 72%); }
+#kcut { left: 40px; top: -60px; width: 780px; height: 860px; object-position: 50% 100%; }
+#kfloor { left: 160px; top: 760px; width: 540px; height: 80px; }
 #detail { position: absolute; left: 80px; top: 1300px; width: 920px; max-height: 420px; }
 #badge { right: 70px; top: 270px; width: 270px; height: 270px; transform: rotate(-12deg); }
 #wipe { position: absolute; inset: 0; background: var(--accent); color: var(--on-accent);
@@ -592,8 +694,11 @@ def reel_kinetic(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
 #end-name { width: 920px; max-height: 620px; text-align: center; color: var(--on-accent); }
 #end-cta { background: var(--on-accent); color: var(--accent); }
 """
-    if b.photo:
-        picture = f'<img class="photo" src="{esc(b.photo)}" alt="">'
+    card_cls = ' class="cut"' if b.cutout else ""
+    if b.cutout:
+        picture = f'<div id="kfloor" class="floor"></div>{_cutout(b, "kcut")}'
+    elif b.photo:
+        picture = _img(b)
     else:
         picture = f'<div class="fill"><div class="mono">{monogram(b.name)}</div></div>'
     hook = _headline(c.hook, c.emphasis, b, (920, 900), lo=72, hi=210, cls="tag",
@@ -603,11 +708,11 @@ def reel_kinetic(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
     body = "\n".join([
         _clip("bg", 0, t.seconds, 0, '<div id="blob1" class="blob"></div>'
               '<div id="blob2" class="blob"></div>'),
-        _clip("hook", 0, t.t1, 1, f'<div id="kicker"><span class="shop">{esc(b.name)}</span>'
-              f"</div>{hook}"),
-        _clip("product", t.t1, t.t2, 2, f'<div id="card">{picture}</div>{detail}'
+        _clip("hook", 0, t.t1, 1, f'<div id="kicker">{_mark(b)}</div>{hook}'),
+        _clip("product", t.t1, t.t2, 2, f'<div id="card"{card_cls}>{picture}</div>{detail}'
               f"{_badge(c.badge, 'badge', 270)}"),
-        _clip("end", t.t2, t.seconds, 3, f'<div id="wipe">{name}{_cta(c.cta, "end-cta")}</div>'),
+        _clip("end", t.t2, t.seconds, 3, f'<div id="wipe">{_end_logo(b)}{name}'
+              f'{_cta(c.cta, "end-cta")}</div>'),
     ])  # fmt: skip
     js = t.js("""
 tl.to("#blob1", { x: 160, y: 220, duration: $S, ease: "sine.inOut" }, 0);
@@ -618,12 +723,15 @@ tl.from("#hook-text .w", { y: 140, opacity: 0, scale: 0.8, duration: 0.55,
 tl.to("#hook-text, #kicker", { y: -160, opacity: 0, duration: 0.4, ease: "power2.in" }, $t1 - 0.45);
 tl.from("#card", { y: 320, scale: 0.9, opacity: 0, duration: 0.8, ease: "power3.out" }, $t1);
 tl.from("#card .photo, #card .fill", { scale: 1.25, duration: $t2 - $t1, ease: "none" }, $t1);
+tl.fromTo("#kcut", { y: 40, scale: 0.92 }, { y: -30, scale: 1, duration: $t2 - $t1,
+  ease: "sine.inOut" }, $t1);
 tl.from("#detail", { y: 90, opacity: 0, duration: 0.6, ease: "power3.out" }, $t1 + 0.35);
 tl.from("#badge", { scale: 0, rotation: -140, duration: 0.7, ease: "back.out(2)" }, $t1 + 0.6);
 tl.to("#card, #detail, #badge", { opacity: 0, y: -80, duration: 0.35, ease: "power2.in" },
   $t2 - 0.35);
 tl.to("#wipe", { clipPath: "circle(150% at 50% 62%)", duration: 0.8, ease: "power3.inOut" }, $t2);
-tl.from("#end-name", { y: 80, opacity: 0, duration: 0.6, ease: "power3.out" }, $t2 + 0.35);
+tl.from("#end-name, .logo-end", { y: 80, opacity: 0, duration: 0.6, ease: "power3.out" },
+  $t2 + 0.35);
 tl.from("#end-cta", { scale: 0.6, opacity: 0, duration: 0.5, ease: "back.out(2)" }, $t2 + 0.6);
 tl.to("#end-cta", { scale: 1.07, duration: 0.25, yoyo: true, repeat: $pulses,
   ease: "sine.inOut" }, $t2 + 1.2);
@@ -642,7 +750,8 @@ def reel_reveal(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
   color-mix(in srgb, var(--bg) 92%, transparent) 28%, transparent 62%); }
 #hook-box { position: absolute; left: 80px; right: 80px; bottom: 240px; display: flex;
   flex-direction: column; gap: 34px; }
-#hook-text { max-height: 720px; }
+#hook-text { max-height: 720px;
+  text-shadow: 0 2px 30px color-mix(in srgb, var(--bg) 70%, transparent); }
 #panel { position: absolute; left: 60px; right: 60px; bottom: 260px; background: var(--bg);
   border-radius: 44px; padding: 64px 60px; display: flex; flex-direction: column; gap: 34px;
   box-shadow: 0 30px 80px rgba(0,0,0,.35); }
@@ -663,11 +772,13 @@ def reel_reveal(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
     detail = _headline(c.detail, "", b, (840, 460), lo=50, hi=110, element_id="detail")
     name = _headline(b.name, "", b, (920, 560), lo=80, hi=210, element_id="end-name")
     body = "\n".join([
-        _clip("bg", 0, t.seconds, 0, _photo_or(b, "bgphoto", art) + '<div id="scrim"></div>'),
-        _clip("hook", 0, t.t1, 1, f'<div id="hook-box"><span id="kicker" class="shop">'
-              f"{esc(b.name)}</span>{hook}</div>"),
+        _clip("bg", 0, t.seconds, 0, _photo_or(b, "bgphoto", art)
+              + ('<div class="vignette"></div>' if b.photo else "") + '<div id="scrim"></div>'),
+        _clip("hook", 0, t.t1, 1, f'<div id="hook-box"><span id="kicker">{_mark(b)}</span>'
+              f"{hook}</div>"),
         _clip("product", t.t1, t.t2, 2, f'<div id="panel">{pill}{detail}</div>'),
-        _clip("end", t.t2, t.seconds, 3, f'<div id="sheet">{name}{_cta(c.cta, "end-cta")}</div>'),
+        _clip("end", t.t2, t.seconds, 3, f'<div id="sheet">{_end_logo(b)}{name}'
+              f'{_cta(c.cta, "end-cta")}</div>'),
     ])  # fmt: skip
     js = t.js("""
 tl.fromTo("#bgphoto, #art .mono", { scale: 1.0, x: 0 }, { scale: 1.18, x: -40,
@@ -679,7 +790,8 @@ tl.from("#panel", { x: -1100, duration: 0.75, ease: "power4.out" }, $t1);
 tl.from("#pill", { scale: 0.4, opacity: 0, duration: 0.5, ease: "back.out(2)" }, $t1 + 0.5);
 tl.to("#panel", { x: 1100, duration: 0.45, ease: "power2.in" }, $t2 - 0.45);
 tl.from("#sheet", { yPercent: 100, duration: 0.8, ease: "power4.out" }, $t2);
-tl.from("#end-name", { y: 70, opacity: 0, duration: 0.6, ease: "power3.out" }, $t2 + 0.4);
+tl.from("#end-name, .logo-end", { y: 70, opacity: 0, duration: 0.6, ease: "power3.out" },
+  $t2 + 0.4);
 tl.from("#end-cta", { scale: 0.6, opacity: 0, duration: 0.5, ease: "back.out(2)" }, $t2 + 0.65);
 tl.to("#end-cta", { scale: 1.07, duration: 0.25, yoyo: true, repeat: $pulses,
   ease: "sine.inOut" }, $t2 + 1.25);
@@ -699,6 +811,7 @@ def reel_cards(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
 #card1 { background: var(--accent); color: var(--on-accent); justify-content: center;
   padding: 90px 70px; gap: 50px; }
 #card1 .shop { color: var(--on-accent); }
+#card1 .mark, #card1 > .shop { align-self: flex-start; }
 #card1 .em { color: inherit; text-decoration: underline; text-decoration-thickness: .08em;
   text-underline-offset: .12em; }
 #hook-text { max-height: 920px; }
@@ -714,7 +827,7 @@ def reel_cards(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
 #end-name { width: 760px; max-height: 620px; text-align: center; }
 """
     if b.photo:
-        picture = f'<img class="photo" src="{esc(b.photo)}" alt="">'
+        picture = _img(b)
     else:
         picture = f'<div class="fill"><div class="mono">{monogram(b.name)}</div></div>'
     hook = _headline(c.hook, c.emphasis, b, (760, 920), lo=72, hi=200, element_id="hook-text")
@@ -722,12 +835,11 @@ def reel_cards(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
     name = _headline(b.name, "", b, (760, 620), lo=80, hi=210, element_id="end-name")
     body = "\n".join([
         _clip("bg", 0, t.seconds, 0, '<div id="ring"></div>'),
-        _clip("c1", 0, t.t1 + 0.6, 1, f'<div id="card1" class="card"><span class="shop">'
-              f"{esc(b.name)}</span>{hook}</div>"),
+        _clip("c1", 0, t.t1 + 0.6, 1, f'<div id="card1" class="card">{_mark(b)}{hook}</div>'),
         _clip("c2", t.t1 - 0.1, t.t2 + 0.6, 2, f'<div id="card2" class="card">{picture}{detail}'
               f"</div>{_badge(c.badge, 'badge', 250)}"),
-        _clip("c3", t.t2 - 0.1, t.seconds, 3, f'<div id="card3" class="card">{name}'
-              f"{_cta(c.cta, 'end-cta')}</div>"),
+        _clip("c3", t.t2 - 0.1, t.seconds, 3, f'<div id="card3" class="card">{_end_logo(b)}'
+              f"{name}{_cta(c.cta, 'end-cta')}</div>"),
     ])  # fmt: skip
     js = t.js("""
 tl.to("#ring", { rotation: 90, scale: 1.15, duration: $S, ease: "none" }, 0);
@@ -742,7 +854,8 @@ tl.from("#detail", { y: 60, opacity: 0, duration: 0.5, ease: "power3.out" }, $t1
 tl.from("#badge", { scale: 0, rotation: -120, duration: 0.6, ease: "back.out(2)" }, $t1 + 0.7);
 tl.to("#card2, #badge", { scale: 0.86, y: -70, opacity: 0, duration: 0.6, ease: "power2.in" }, $t2);
 tl.from("#card3", { x: 1200, rotation: 14, duration: 0.7, ease: "power3.out" }, $t2 - 0.1);
-tl.from("#end-name", { y: 60, opacity: 0, duration: 0.5, ease: "power3.out" }, $t2 + 0.4);
+tl.from("#end-name, .logo-end", { y: 60, opacity: 0, duration: 0.5, ease: "power3.out" },
+  $t2 + 0.4);
 tl.from("#end-cta", { scale: 0.6, opacity: 0, duration: 0.5, ease: "back.out(2)" }, $t2 + 0.65);
 tl.to("#end-cta", { scale: 1.07, duration: 0.25, yoyo: true, repeat: $pulses,
   ease: "sine.inOut" }, $t2 + 1.25);
@@ -769,14 +882,17 @@ def reel_spotlight(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
 #spot .fill { background: var(--accent); display: flex; align-items: center;
   justify-content: center; }
 #spot .fill .mono { position: static; font-size: 520px; color: var(--on-accent); }
+#scut { left: 120px; top: 660px; width: 840px; height: 1000px; object-position: 50% 100%; }
 #wipe { position: absolute; inset: 0; background: var(--accent); color: var(--on-accent);
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 90px; padding: 0 80px; clip-path: circle(0% at 50% 65%); }
 #end-name { width: 920px; max-height: 620px; text-align: center; color: var(--on-accent); }
 #end-cta { background: var(--on-accent); color: var(--accent); }
 """
-    if b.photo:
-        picture = f'<img class="photo" src="{esc(b.photo)}" alt="">'
+    if b.cutout:
+        picture = f'<div class="fill"></div>{_cutout(b, "scut")}'
+    elif b.photo:
+        picture = _img(b)
     else:
         picture = f'<div class="fill"><div class="mono">{monogram(b.name)}</div></div>'
     pill = f'<div id="pill">{esc(c.badge)}</div>' if c.badge.strip() else ""
@@ -788,10 +904,13 @@ def reel_spotlight(c: ReelCopy, b: Brand, t: Beats) -> tuple[str, str, str]:
         _clip("bg", 0, t.seconds, 0, ""),
         _clip("text", 0, t.t2, 1, f'{hook}<div id="detail-box">{pill}{detail}</div>'),
         _clip("spot", 0, t.t2, 2, f'<div id="halo"></div>{picture}'),
-        _clip("end", t.t2, t.seconds, 3, f'<div id="wipe">{name}{_cta(c.cta, "end-cta")}</div>'),
+        _clip("end", t.t2, t.seconds, 3, f'<div id="wipe">{_end_logo(b)}{name}'
+              f'{_cta(c.cta, "end-cta")}</div>'),
     ])  # fmt: skip
     js = t.js("""
 tl.set("#detail-box", { opacity: 0 }, 0);
+tl.from("#scut", { scale: 0.4, y: 260, opacity: 0, duration: 0.9, ease: "back.out(1.6)" }, 1.2);
+tl.to("#scut", { y: -24, duration: 1.2, yoyo: true, repeat: 3, ease: "sine.inOut" }, 2.1);
 tl.from("#hook-text .w", { y: 50, opacity: 0, duration: 0.5, ease: "power3.out",
   stagger: 0.09 }, 0.15);
 tl.from("#halo", { scale: 0.2, opacity: 0, duration: 0.9, ease: "power3.out" }, 0.5);
@@ -805,7 +924,8 @@ tl.from("#detail", { y: 70, opacity: 0, duration: 0.6, ease: "power3.out" }, $t1
 tl.from("#detail-box #pill", { scale: 0.3, opacity: 0, duration: 0.55,
   ease: "back.out(2)" }, $t1 + 0.3);
 tl.to("#wipe", { clipPath: "circle(150% at 50% 65%)", duration: 0.8, ease: "power3.inOut" }, $t2);
-tl.from("#end-name", { y: 80, opacity: 0, duration: 0.6, ease: "power3.out" }, $t2 + 0.35);
+tl.from("#end-name, .logo-end", { y: 80, opacity: 0, duration: 0.6, ease: "power3.out" },
+  $t2 + 0.35);
 tl.from("#end-cta", { scale: 0.6, opacity: 0, duration: 0.5, ease: "back.out(2)" }, $t2 + 0.6);
 tl.to("#end-cta", { scale: 1.07, duration: 0.25, yoyo: true, repeat: $pulses,
   ease: "sine.inOut" }, $t2 + 1.2);

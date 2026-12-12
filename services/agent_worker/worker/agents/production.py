@@ -27,6 +27,7 @@ import functools
 import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -39,9 +40,11 @@ from common.storage import get_storage, output_key
 from worker import llm
 from worker.agents.base import USAGE, agent_node, estimate_tokens, simulate_llm_latency
 from worker.agents.creative import Hashtag, as_json, revision_notes
-from worker.renderers import fonts, html_media, templates
+from worker.renderers import fonts, html_media, music, templates
 from worker.renderers.mock_media import render_mock_post, render_mock_reel
+from worker.renderers.music import Mood as MusicMood
 from worker.renderers.palette import VARIANTS, Palette
+from worker.renderers.photo import PreparedLogo, PreparedPhoto
 
 log = get_logger(__name__)
 
@@ -100,8 +103,11 @@ class ReelSceneOut(BaseModel):
         problems = html_media.unsafe_fragment_problems(
             css=self.css, body=self.body, js=self.timeline_js
         )
-        if "tl." not in self.timeline_js:
-            problems.append("timeline_js must add tweens to the existing `tl` timeline")
+        if not html_media.PRESET_CALL.search(self.timeline_js):
+            problems.append(
+                "timeline_js must animate with the presets (enter, exit, words, pulse, "
+                "kenburns, float) or add tweens to the existing `tl` timeline"
+            )
         if 'class="clip' not in self.body and "class='clip" not in self.body:
             problems.append('timed elements in body need class="clip"')
         if problems:
@@ -112,6 +118,14 @@ class ReelSceneOut(BaseModel):
 PostLayoutName = Literal[tuple(templates.POST_LAYOUTS)]  # type: ignore[valid-type]
 ReelLayoutName = Literal[tuple(templates.REEL_LAYOUTS)]  # type: ignore[valid-type]
 Scheme = Literal[VARIANTS]  # type: ignore[valid-type]
+
+
+@dataclass(frozen=True)
+class JobAssets:
+    """What was staged next to index.html before the LLM call."""
+
+    photo: PreparedPhoto | None = None
+    logo: PreparedLogo | None = None
 
 
 class _SlotsOut(BaseModel):
@@ -159,38 +173,48 @@ class ReelLayoutOut(_SlotsOut):
         description="Product/offer line shown with the photo, <= 12 words",
     )
 
+    music: MusicMood = Field(
+        default="upbeat",
+        description="Background music mood: upbeat, chill, festive, elegant or none",
+    )
+
     @model_validator(mode="after")
     def _emphasis(self) -> ReelLayoutOut:
         self._drop_stray_emphasis(self.hook)
         return self
 
 
-def _template_brand(job: Path, brand: dict, image: str | None) -> templates.Brand:
+def _template_brand(job: Path, brand: dict, assets: JobAssets) -> templates.Brand:
     primary, secondary = brand["colors"]
     pair = fonts.pick_fonts(brand["font"], brand.get("tone", ""))
+    photo, logo = assets.photo, assets.logo
     return templates.Brand(
         name=brand["name"],
         palette=Palette.from_brand(primary, secondary),
         fonts=pair,
         font_css=fonts.stage_fonts(job, pair.families),
-        photo=image,
+        photo=photo.photo if photo else None,
+        cutout=photo.cutout if photo else None,
+        focus=photo.focus if photo else (50.0, 50.0),
+        logo=logo.file if logo else None,
+        logo_on_dark=bool(logo and logo.light),
     )
 
 
-def build_template_post(data: PostLayoutOut, *, job: Path, brand: dict, image: str | None) -> str:
+def build_template_post(data: PostLayoutOut, *, job: Path, brand: dict, assets: JobAssets) -> str:
     log.info("post_layout", layout=data.layout, scheme=data.scheme)
     copy = templates.PostCopy(headline=data.headline, emphasis=data.emphasis,
                               subline=data.subline, badge=data.badge, cta=data.cta)  # fmt: skip
-    return templates.build_post(data.layout, data.scheme, copy, _template_brand(job, brand, image))
+    return templates.build_post(data.layout, data.scheme, copy, _template_brand(job, brand, assets))
 
 
-def build_template_reel(data: ReelLayoutOut, *, job: Path, brand: dict, image: str | None,
+def build_template_reel(data: ReelLayoutOut, *, job: Path, brand: dict, assets: JobAssets,
                         seconds: int) -> str:  # fmt: skip
-    log.info("reel_layout", layout=data.layout, scheme=data.scheme)
+    log.info("reel_layout", layout=data.layout, scheme=data.scheme, music=data.music)
     copy = templates.ReelCopy(hook=data.hook, detail=data.detail, cta=data.cta,
                               emphasis=data.emphasis, badge=data.badge)  # fmt: skip
     return templates.build_reel(data.layout, data.scheme, copy,
-                                _template_brand(job, brand, image), seconds=seconds)  # fmt: skip
+                                _template_brand(job, brand, assets), seconds=seconds)  # fmt: skip
 
 
 def _freeform_fonts(job: Path, brand: dict) -> dict[str, str]:
@@ -200,14 +224,24 @@ def _freeform_fonts(job: Path, brand: dict) -> dict[str, str]:
             "font_css": fonts.stage_fonts(job, pair.families)}  # fmt: skip
 
 
-def build_freeform_post(data: PostDesignOut, *, job: Path, brand: dict, image: str | None) -> str:
+def build_freeform_post(data: PostDesignOut, *, job: Path, brand: dict, assets: JobAssets) -> str:
     return html_media.build_post_html(**data.model_dump(), **_freeform_fonts(job, brand))
 
 
-def build_freeform_reel(data: ReelSceneOut, *, job: Path, brand: dict, image: str | None,
+def build_freeform_reel(data: ReelSceneOut, *, job: Path, brand: dict, assets: JobAssets,
                         seconds: int) -> str:  # fmt: skip
     return html_media.build_reel_html(**data.model_dump(), **_freeform_fonts(job, brand),
                                       seconds=seconds)  # fmt: skip
+
+
+def with_music(data: BaseModel, video: Path, *, brand: dict, seconds: int) -> Path:
+    """Mux a music bed under a rendered Reel, timed to its act changes."""
+    mood = getattr(data, "music", None) or music.mood_for_tone(brand.get("tone", ""))
+    if not get_settings().reel_music or mood == "none":
+        return video
+    beats = templates.Beats.for_length(seconds)
+    return music.add_music(video, video.with_name("output-music.mp4"), mood=mood,
+                           seconds=seconds, cues=[beats.t1, beats.t2])  # fmt: skip
 
 
 def _mock_media(state: CampaignState, ext: str, content_type: str,
@@ -232,6 +266,7 @@ def _llm_media(
     content_type: str,
     needs_gsap: bool = False,
     extra_variables: dict[str, Any] | None = None,
+    finish: Callable[..., Path] | None = None,
 ) -> dict:
     """LLM writes the slots/fragments -> page -> render -> upload, in the scratch dir."""
     settings = get_settings()
@@ -245,7 +280,9 @@ def _llm_media(
         # Local preparation first: if it fails, no LLM tokens were spent.
         if needs_gsap:
             html_media.stage_gsap(job)
-        image = html_media.stage_product_image(job, brand["asset_keys"])
+        photo = html_media.stage_product_image(job, brand["asset_keys"])
+        assets = JobAssets(photo, html_media.stage_logo(job, brand.get("logo_key")))
+        image = photo.photo if photo else None
 
         result = llm.get_llm_client().structured(
             llm.load_prompt(prompt_name),
@@ -260,10 +297,7 @@ def _llm_media(
                 "image_line": f"Product photo file: {image} (use exactly this name)"
                 if image
                 else "No product photo is available; use typography and shapes.",
-                "photo_line": "A product photo is available."
-                if image
-                else "No product photo is available (layouts show the shop's initial "
-                "instead), so prefer layouts that do not depend on the photo.",
+                "photo_line": _photo_line(photo),
                 "creative_brief": as_json(state["creative_brief"]),
                 "revision_notes": revision_notes(state),
                 **(extra_variables or {}),
@@ -271,9 +305,11 @@ def _llm_media(
         )
         usage = result.usage.as_record()
         try:
-            html = build_html(result.data, job=job, brand=brand, image=image)
+            html = build_html(result.data, job=job, brand=brand, assets=assets)
             (job / "index.html").write_text(html, encoding="utf-8")
             out = render(job, tmp / f"output.{ext}")
+            if finish:
+                out = finish(result.data, out)
             get_storage().upload_file(key, out, content_type)
         except Exception as exc:
             # The tokens were spent even though the render failed: keep them on the
@@ -281,6 +317,18 @@ def _llm_media(
             exc.usage = usage  # type: ignore[attr-defined]
             raise
     return {"artifact_minio_key": key, USAGE: usage}
+
+
+def _photo_line(photo: PreparedPhoto | None) -> str:
+    if photo is None:
+        return ("No product photo is available (layouts show the shop's initial instead), "
+                "so prefer layouts that do not depend on the photo.")  # fmt: skip
+    if photo.cutout:
+        return (
+            "A product photo is available, and a clean cutout of the product, so layouts "
+            "can float the product on the brand colours (showcase is ideal)."
+        )
+    return "A product photo is available (no clean cutout, so prefer photo layouts)."
 
 
 @agent_node("ReelProductionAgent", on_error="state")
@@ -303,6 +351,7 @@ def reel_agent(state: CampaignState) -> dict:
         ext="mp4",
         content_type="video/mp4",
         needs_gsap=True,
+        finish=functools.partial(with_music, brand=state["brand_catalog"], seconds=seconds),
         extra_variables={
             "seconds": seconds,
             "layouts": templates.layout_menu(templates.REEL_LAYOUTS),

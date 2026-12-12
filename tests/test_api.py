@@ -146,6 +146,39 @@ def test_upload_asset_stores_object_and_returns_working_url(client, test_bucket)
     assert [p["id"] for p in products] == [asset["id"]]
 
 
+def put_logo(client: TestClient, shop_id: str, data: bytes):
+    files = {"file": ("logo.bin", io.BytesIO(data), "image/png")}
+    return client.put(f"/api/v1/shops/{shop_id}/logo", files=files)
+
+
+JPEG_MAGIC = bytes.fromhex("ffd8ffe0") + b" not really a jpeg, but the magic bytes say so"
+
+
+def test_logo_upload_replace_and_delete(client, test_bucket):
+    shop = create_shop(client)
+    response = put_logo(client, shop["id"], PNG_1PX)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    png_key = f"shops/{shop['id']}/brand/logo.png"
+    assert body["logo_minio_key"] == png_key and httpx.get(body["logo_url"]).content == PNG_1PX
+    assert client.get(f"/api/v1/shops/{shop['id']}").json()["logo_url"]
+
+    # Replacing a PNG logo with a JPEG one leaves no orphaned logo.png behind.
+    body = put_logo(client, shop["id"], JPEG_MAGIC).json()
+    assert body["logo_minio_key"].endswith("logo.jpg") and test_bucket.head(png_key) is None
+
+    assert client.delete(f"/api/v1/shops/{shop['id']}/logo").status_code == 204
+    shop_now = client.get(f"/api/v1/shops/{shop['id']}").json()
+    assert shop_now["logo_minio_key"] is None and shop_now["logo_url"] is None
+    assert test_bucket.head(body["logo_minio_key"]) is None
+
+
+def test_logo_rejects_non_images(client):
+    shop = create_shop(client)
+    assert put_logo(client, shop["id"], b"<svg onload=alert(1)>").status_code == 415
+    assert put_logo(client, str(uuid.uuid4()), PNG_1PX).status_code == 404
+
+
 def test_upload_rejects_non_images_by_content_not_header(client):
     shop = create_shop(client)
     # Claims image/png, but the bytes are an HTML file.

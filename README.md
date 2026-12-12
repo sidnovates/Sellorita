@@ -68,11 +68,27 @@ rest: `palette.py` derives contrast-checked colour schemes (WCAG AA) from the sh
 `fonts.py` pairs fonts by tone from 11 bundled Google Fonts (`worker/assets/fonts/`, OFL, vendored by
 `scripts/vendor_fonts.py`), so renders never fall back to Arial and never need the network.
 `VISUAL_MODE=freeform` brings back the original path where the model writes the HTML/CSS/GSAP itself.
+In freeform Reels the model animates with named presets (`enter("#hook", "pop", 0.2)`, `words`,
+`pulse`, `kenburns`, `float`; prompt `reel/v2`), which small models get right far more often
+than raw GSAP.
+
+**Photos, logos and music.** Before a layout uses the featured product photo, `photo.py` applies
+its EXIF rotation, downsizes it to 1600 px, grades it gently, cuts the product out with the
+U²-Net "silueta" ONNX model (baked into the worker image, about a second on CPU) when the mask
+looks clean, and finds the product's centre so circle and panel crops keep it in frame. Layouts
+float cutouts on the brand colours (`showcase`, `offer_burst`, `poster`, and the `kinetic` and
+`spotlight` Reels). A shop logo (`PUT /api/v1/shops/{id}/logo`, or the Shop page) is trimmed and
+shown on a chip next to the shop name and on every Reel end card. Every Reel gets a music bed
+synthesised by `music.py` (upbeat, chill, festive or elegant, picked by the model; `none` turns
+it off): original audio, so there is nothing to license, with risers and hits timed to the
+Reel's scene changes, loudness-normalised to -15 LUFS when FFmpeg muxes it in. Settings:
+`PHOTO_CUTOUT`, `CUTOUT_MODEL_PATH`, `REEL_MUSIC`.
 To look at every layout without an LLM, DB or MinIO (writes to `renders/templates/`):
 
 ```bash
 python scripts/render_templates.py --photo path/to/product.jpg            # 6 posts x 3 schemes
 python scripts/render_templates.py --reels --layouts kinetic --schemes dark --tone premium
+python scripts/render_templates.py --reels --layouts spotlight --logo logo.png --music festive
 ```
 
 Prompts live in `services/agent_worker/worker/prompts/{agent}/v{N}.md`. Agents use the newest

@@ -79,6 +79,7 @@ class BrandCatalog(TypedDict):
     city: NotRequired[str]
     tone: NotRequired[str]
     featured_product_id: NotRequired[str | None]
+    logo_key: NotRequired[str | None]  # the shop's uploaded logo, if any
 
 
 class CreativeBrief(TypedDict):
@@ -195,6 +196,7 @@ class ShopResponse(BaseModel):
     schedule_frequency: ScheduleFrequency
     created_at: datetime
     products: list[AssetResponse] = []
+    logo_url: str | None = None  # presigned, public endpoint; filled by the API
 
 
 class CampaignGenerateRequest(BaseModel):

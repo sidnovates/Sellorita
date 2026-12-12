@@ -35,3 +35,6 @@ Plans/README.md
 # Celery Beat local schedule state
 celerybeat-schedule*
 evals/reports/
+
+# Local copy of the cutout model (the worker image downloads its own)
+tools/models/

@@ -149,9 +149,12 @@ export function ShopSetup({ shop, onSaved, onError }: Props) {
           </div>
         </div>
         {shop ? (
-          <Products shop={shop} onError={onError} />
+          <>
+            <Logo shop={shop} onError={onError} />
+            <Products shop={shop} onError={onError} />
+          </>
         ) : (
-          <p className="hint">Add product photos after creating the shop.</p>
+          <p className="hint">Add a logo and product photos after creating the shop.</p>
         )}
       </aside>
     </div>
@@ -175,6 +178,57 @@ function ColorField({ label, value, onChange }: {
           }} />
       </span>
     </label>
+  );
+}
+
+function Logo({ shop, onError }: { shop: Shop; onError: (m: string) => void }) {
+  const [url, setUrl] = useState<string | null>(shop.logo_url);
+  const [busy, setBusy] = useState(false);
+  const [inputKey, setInputKey] = useState(0);
+
+  async function change(file: File | undefined) {
+    if (!file) return;
+    setBusy(true);
+    try {
+      setUrl((await api.uploadLogo(shop.id, file)).logo_url);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+      setInputKey((k) => k + 1);
+    }
+  }
+
+  async function remove() {
+    setBusy(true);
+    try {
+      await api.deleteLogo(shop.id);
+      setUrl(null);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="section">
+      <span className="section-title">Logo</span>
+      {url ? (
+        <div className="logo-row">
+          <img className="logo-preview" src={url} alt={`${shop.name} logo`} />
+          <button type="button" className="btn btn-quiet" disabled={busy} onClick={remove}>
+            Remove
+          </button>
+        </div>
+      ) : (
+        <p className="hint">Shown next to the shop name on posts and Reels. A PNG with a
+          transparent background looks best.</p>
+      )}
+      <input key={inputKey} type="file" accept="image/jpeg,image/png,image/webp"
+        aria-label="Upload logo" disabled={busy}
+        onChange={(e) => change(e.target.files?.[0])} />
+    </div>
   );
 }
 
