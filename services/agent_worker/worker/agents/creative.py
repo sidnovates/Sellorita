@@ -18,7 +18,7 @@ from pydantic import AfterValidator, BaseModel, Field
 from common.schemas import CampaignState, CreativeBrief
 from common.settings import get_settings
 from worker import llm
-from worker.agents.base import USAGE, agent_node, estimate_tokens
+from worker.agents.base import USAGE, agent_node, estimate_tokens, simulate_llm_latency
 
 MOCK_PROMPT_VERSION = "mock"
 PROMPT_NAME = "creative_director"
@@ -127,6 +127,7 @@ def creative_director(state: CampaignState) -> dict:
         brief, usage = llm_brief(state)
         return update | {"creative_brief": brief, "error": None, USAGE: usage}
 
+    simulate_llm_latency()
     brief = mock_brief(state)
     prompt_text = json.dumps(
         {

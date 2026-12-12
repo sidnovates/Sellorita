@@ -29,7 +29,7 @@ from common.schemas import TWEET_LIMIT, CampaignState, tweet_length
 from common.settings import get_settings
 from common.storage import get_storage, output_key
 from worker import llm
-from worker.agents.base import USAGE, agent_node, estimate_tokens
+from worker.agents.base import USAGE, agent_node, estimate_tokens, simulate_llm_latency
 from worker.agents.creative import Hashtag, as_json, revision_notes
 from worker.renderers import html_media
 from worker.renderers.mock_media import render_mock_post, render_mock_reel
@@ -170,6 +170,7 @@ def _llm_media(
 @agent_node("ReelProductionAgent", on_error="state")
 def reel_agent(state: CampaignState) -> dict:
     if get_settings().mock_mode:
+        simulate_llm_latency()
         return _mock_media(state, "mp4", "video/mp4", render_mock_reel)
     seconds = get_settings().reel_seconds
     return _llm_media(
@@ -188,6 +189,7 @@ def reel_agent(state: CampaignState) -> dict:
 @agent_node("StaticPostAgent", on_error="state")
 def static_post_agent(state: CampaignState) -> dict:
     if get_settings().mock_mode:
+        simulate_llm_latency()
         return _mock_media(state, "png", "image/png", render_mock_post)
     return _llm_media(
         state,
@@ -226,6 +228,7 @@ def llm_tweet(state: CampaignState) -> dict:
 def tweet_agent(state: CampaignState) -> dict:
     if not get_settings().mock_mode:
         return llm_tweet(state)
+    simulate_llm_latency()
     brief = dict(state["creative_brief"])
     tags = " ".join(brief["hashtags"])
     room = TWEET_LIMIT - len(tags) - 1

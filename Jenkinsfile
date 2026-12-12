@@ -13,11 +13,6 @@ pipeline {
         timestamps()
     }
 
-    parameters {
-        booleanParam(name: 'REAL_EVALS', defaultValue: false,
-            description: 'Also run the TWEET golden set against the real LLM (needs the openrouter-api-key credential)')
-    }
-
     environment {
         DOCKERHUB_USER   = 'tingdulal'
         API_IMAGE        = "${DOCKERHUB_USER}/sellorita-api"
@@ -64,9 +59,10 @@ pipeline {
             }
         }
 
-        // Every build: the golden set through the pipeline in MOCK_MODE (seconds, free).
-        // Catches broken plumbing, not prompt quality; that is Stage 3b.
-        stage('3a. LLM Eval Gate (mock smoke)') {
+        // Every build: the golden set through the pipeline in MOCK_MODE (seconds, no LLM
+        // calls). The cluster uses OpenRouter's rate-limited free model, so CI never calls
+        // it; real-model evals are run by hand (README: LLM evals).
+        stage('3. LLM Eval Gate (mock)') {
             steps {
                 sh '''
                     set -eu
@@ -77,44 +73,10 @@ pipeline {
                       -w /workspace \
                       -e HOME=/tmp \
                       -e PYTHONPATH=/workspace/services/api_gateway:/workspace/services/agent_worker \
+                      -e MOCK_MODE=true \
                       "${TEST_IMAGE}" \
-                      sh -c 'sellorita-migrate && python evals/run_evals.py --threshold 0.8 --report evals/reports/mock.json'
+                      sh -c 'sellorita-migrate && python evals/run_evals.py --threshold 0.8 --report evals/reports/eval-mock.json'
                 '''
-            }
-        }
-
-        // The real LLMOps gate: when a prompt, an agent or the LLM client changed (or on
-        // demand), the TWEET cases run against the real model and must pass QA. TWEET is
-        // text-only, so it runs in the test image (no Chrome/HyperFrames needed) and costs
-        // a few cents. Needs a Jenkins "Secret text" credential with id openrouter-api-key.
-        stage('3b. LLM Eval Gate (real LLM, TWEET)') {
-            when {
-                anyOf {
-                    expression { params.REAL_EVALS }
-                    changeset 'services/agent_worker/worker/prompts/**'
-                    changeset 'services/agent_worker/worker/agents/**'
-                    changeset 'services/agent_worker/worker/llm/**'
-                    changeset 'evals/**'
-                }
-            }
-            steps {
-                withCredentials([string(credentialsId: 'openrouter-api-key', variable: 'LLM_API_KEY')]) {
-                    sh '''
-                        set -eu
-                        docker run --rm \
-                          -u "$(id -u):$(id -g)" \
-                          --network host \
-                          -v "${WORKSPACE}:/workspace" \
-                          -w /workspace \
-                          -e HOME=/tmp \
-                          -e PYTHONPATH=/workspace/services/api_gateway:/workspace/services/agent_worker \
-                          -e MOCK_MODE=false \
-                          -e LLM_API_KEY \
-                          -e LLM_REASONING=low \
-                          "${TEST_IMAGE}" \
-                          python evals/run_evals.py --formats TWEET --threshold 0.8 --report evals/reports/real-tweet.json
-                    '''
-                }
             }
         }
 

@@ -3,6 +3,14 @@
     python scripts/load_test.py                                  # 15 campaigns via http://localhost
     python scripts/load_test.py --base-url http://localhost:8080 --count 15 --formats TWEET
     python scripts/load_test.py --shop-id <uuid>                 # reuse an existing shop
+    python scripts/load_test.py --skip-k8s --base-url http://localhost:8000   # docker compose
+
+The cluster uses OpenRouter's free model, which is rate-limited, so the load test never
+calls it: before sending anything it switches `agent-worker` to MOCK_MODE with
+`kubectl set env` (each would-be LLM call sleeps MOCK_LLM_LATENCY_SECONDS, 15 s by
+default, so tasks take long enough for the queue to build up), and afterwards it removes
+those overrides again, also on Ctrl+C or an error. Run it on the VM, where `kubectl`
+works. `--skip-k8s` leaves the workers alone (e.g. docker compose, already MOCK_MODE).
 
 What it shows (run `kubectl get hpa,deploy -n sellorita -w` in a second terminal):
 1. The 15 `POST /api/v1/campaigns/generate` calls all return 202 at once: the API only
@@ -19,7 +27,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import struct
+import subprocess
 import sys
 import time
 import urllib.error
@@ -27,9 +37,12 @@ import urllib.request
 import uuid
 import zlib
 from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 IN_FLIGHT = {"QUEUED", "PROCESSING"}
+MOCK_ENV = ("MOCK_MODE", "MOCK_LLM_LATENCY_SECONDS")  # overrides set on agent-worker
 
 
 def request(method: str, url: str, body: bytes | None = None, headers: dict | None = None):
@@ -84,6 +97,37 @@ def create_shop(api: str) -> str:
     return shop_id
 
 
+def kubectl(*args: str) -> None:
+    print("$ kubectl " + " ".join(args), flush=True)
+    subprocess.run(["kubectl", *args], check=True)
+
+
+@contextmanager
+def mock_workers(namespace: str, latency: float) -> Iterator[None]:
+    """Run agent-worker in MOCK_MODE for the duration, then restore the ConfigMap's values.
+
+    `env:` entries override the ConfigMap (`envFrom`), so removing them afterwards puts the
+    workers back exactly as deployed. Both changes roll the workers (RollingUpdate)."""
+    if shutil.which("kubectl") is None:
+        sys.exit("kubectl not found. Run this on the K3s VM, or pass --skip-k8s if the "
+                 "workers already run with MOCK_MODE=true (e.g. docker compose).")  # fmt: skip
+    deploy = "deployment/agent-worker"
+    unset = [f"{name}-" for name in MOCK_ENV]  # `NAME-` removes an env override
+    kubectl("set", "env", deploy, "-n", namespace, "MOCK_MODE=true",
+            f"MOCK_LLM_LATENCY_SECONDS={latency:g}")  # fmt: skip
+    kubectl("rollout", "status", deploy, "-n", namespace, "--timeout=600s")
+    try:
+        yield
+    finally:
+        print("Restoring agent-worker to the ConfigMap settings (real LLM mode)...")
+        try:
+            kubectl("set", "env", deploy, "-n", namespace, *unset)
+            kubectl("rollout", "status", deploy, "-n", namespace, "--timeout=600s")
+        except (subprocess.CalledProcessError, OSError) as exc:
+            restore = f"kubectl set env {deploy} -n {namespace} {' '.join(unset)}"
+            print(f"!! Could not restore the workers ({exc}). Run:\n   {restore}", file=sys.stderr)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--base-url", default="http://localhost", help="Ingress origin")
@@ -93,7 +137,20 @@ def main() -> int:
     parser.add_argument("--shop-id", help="Use this shop instead of creating one")
     parser.add_argument("--timeout", type=int, default=1800, help="Seconds to wait for all")
     parser.add_argument("--poll", type=int, default=10, help="Seconds between status polls")
+    parser.add_argument("--namespace", default="sellorita")
+    parser.add_argument("--mock-latency", type=float, default=15.0,
+                        help="Seconds per simulated LLM call while workers are mocked")  # fmt: skip
+    parser.add_argument("--skip-k8s", action="store_true",
+                        help="Leave the cluster alone (workers must be MOCK_MODE)")  # fmt: skip
     args = parser.parse_args()
+
+    if args.skip_k8s:
+        return run(args)
+    with mock_workers(args.namespace, args.mock_latency):
+        return run(args)
+
+
+def run(args: argparse.Namespace) -> int:
 
     api = args.base_url.rstrip("/") + "/api/v1"
     formats = [f.strip().upper() for f in args.formats.split(",") if f.strip()]
