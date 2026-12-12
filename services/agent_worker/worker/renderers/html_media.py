@@ -1,6 +1,10 @@
-"""Real media: LLM-authored HTML rendered to MP4 (HyperFrames) or PNG (headless Chrome).
+"""Real media: HTML rendered to MP4 (HyperFrames) or PNG (headless Chrome).
 
-The LLM never writes a whole HTML document. It writes three *fragments* (CSS, the
+The pages come from the designed layouts in templates.py (VISUAL_MODE=template, the
+default) or, in VISUAL_MODE=freeform, from LLM-written fragments wrapped by the
+builders below; both render through render_post/render_reel here.
+
+In freeform mode the LLM never writes a whole HTML document. It writes three *fragments* (CSS, the
 scene markup, and GSAP tweens) that are dropped into a fixed template. The template owns
 everything the renderer depends on: the canvas size, the HyperFrames composition root,
 loading GSAP, creating and registering the paused timeline. The model can't get those
@@ -100,14 +104,15 @@ def _base_css(width: int, height: int, primary: str, secondary: str, font: str) 
 
 def build_reel_html(
     *, css: str, body: str, timeline_js: str, primary: str, secondary: str, font: str,
-    seconds: int,
+    seconds: int, font_css: str = "",
 ) -> str:  # fmt: skip
     width, height = REEL_SIZE
     return f"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<style>{_base_css(width, height, primary, secondary, font)}
+<style>{font_css}
+{_base_css(width, height, primary, secondary, font)}
 .clip {{ position: absolute; }}
 {css}
 </style>
@@ -129,13 +134,16 @@ window.__timelines[{json.dumps(COMPOSITION_ID)}] = tl;
 """
 
 
-def build_post_html(*, css: str, body: str, primary: str, secondary: str, font: str) -> str:
+def build_post_html(
+    *, css: str, body: str, primary: str, secondary: str, font: str, font_css: str = ""
+) -> str:
     width, height = POST_SIZE
     return f"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<style>{_base_css(width, height, primary, secondary, font)}
+<style>{font_css}
+{_base_css(width, height, primary, secondary, font)}
 {css}
 </style>
 </head>

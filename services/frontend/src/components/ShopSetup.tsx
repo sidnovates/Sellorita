@@ -8,6 +8,14 @@ const FREQUENCIES: { value: ScheduleFrequency; label: string }[] = [
   { value: "THRICE_WEEKLY", label: "3× a week" },
 ];
 
+// Fonts the worker bundles (worker/assets/fonts); any other name falls back to a
+// pairing chosen by tone. Tones are suggestions: the worker matches keywords.
+const BUNDLED_FONTS = [
+  "Poppins", "Inter", "Montserrat", "Nunito", "Space Grotesk", "Baloo 2", "Anton",
+  "Bebas Neue", "Playfair Display", "DM Serif Display", "Caveat",
+];
+const TONES = ["friendly", "premium", "playful", "bold", "modern", "traditional"];
+
 const BLANK: ShopInput = {
   name: "",
   category: "",
@@ -88,13 +96,19 @@ export function ShopSetup({ shop, onSaved, onError }: Props) {
           <div className="row">
             <label className="field">
               <span className="label">Font</span>
-              <input className="input" maxLength={60} value={form.brand_font}
+              <input className="input" maxLength={60} value={form.brand_font} list="font-options"
                 onChange={(e) => set("brand_font", e.target.value)} />
+              <datalist id="font-options">
+                {BUNDLED_FONTS.map((f) => <option key={f} value={f} />)}
+              </datalist>
             </label>
             <label className="field">
               <span className="label">Tone of voice</span>
-              <input className="input" maxLength={60} value={form.tone}
+              <input className="input" maxLength={60} value={form.tone} list="tone-options"
                 onChange={(e) => set("tone", e.target.value)} placeholder="friendly, witty" />
+              <datalist id="tone-options">
+                {TONES.map((t) => <option key={t} value={t} />)}
+              </datalist>
             </label>
           </div>
         </div>

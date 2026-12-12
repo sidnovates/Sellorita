@@ -1,8 +1,15 @@
 """Production layer: one agent per output format, chosen by the router on target_format.
 
-* ReelProductionAgent -> 1080x1920 MP4 in MinIO (LLM HTML/CSS/GSAP -> HyperFrames)
-* StaticPostAgent     -> 1080x1080 PNG in MinIO (LLM HTML/CSS -> headless Chrome)
+* ReelProductionAgent -> 1080x1920 MP4 in MinIO (layout + GSAP -> HyperFrames)
+* StaticPostAgent     -> 1080x1080 PNG in MinIO (layout -> headless Chrome)
 * CopyTweetAgent      -> text only (artifact_minio_key = None)
+
+Visuals come in two modes (VISUAL_MODE):
+* "template" (default): the LLM picks one of our designed layouts and a colour scheme and
+  writes short text for its slots (renderers/templates.py). Fonts and colours come from
+  code, so even a small free model produces polished, readable media.
+* "freeform": the LLM writes the HTML/CSS (and GSAP) fragments itself (the original
+  path, prompts static_post/ and reel/), still with the bundled fonts.
 
 With MOCK_MODE=true there is no LLM call: the media is a brand-coloured FFmpeg encode and
 the tweet is the brief's caption, trimmed. Prompts: prompts/{reel,static_post,copy_tweet}/.
@@ -21,18 +28,22 @@ import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from common.logger import get_logger
 from common.schemas import TWEET_LIMIT, CampaignState, tweet_length
 from common.settings import get_settings
 from common.storage import get_storage, output_key
 from worker import llm
 from worker.agents.base import USAGE, agent_node, estimate_tokens, simulate_llm_latency
 from worker.agents.creative import Hashtag, as_json, revision_notes
-from worker.renderers import html_media
+from worker.renderers import fonts, html_media, templates
 from worker.renderers.mock_media import render_mock_post, render_mock_reel
+from worker.renderers.palette import VARIANTS, Palette
+
+log = get_logger(__name__)
 
 TWEET_PROMPT = "copy_tweet"
 
@@ -98,6 +109,107 @@ class ReelSceneOut(BaseModel):
         return self
 
 
+PostLayoutName = Literal[tuple(templates.POST_LAYOUTS)]  # type: ignore[valid-type]
+ReelLayoutName = Literal[tuple(templates.REEL_LAYOUTS)]  # type: ignore[valid-type]
+Scheme = Literal[VARIANTS]  # type: ignore[valid-type]
+
+
+class _SlotsOut(BaseModel):
+    """Shared slot rules. Limits are generous on purpose: the layouts shrink text to fit,
+    and every rejected reply costs another call against the free model's rate limit."""
+
+    scheme: Scheme = Field(description="brand = shop colour background, light = pale, dark = deep")
+    emphasis: str = Field(
+        default="",
+        max_length=40,
+        description="1-3 words copied exactly from the headline/hook to highlight; empty for none",
+    )
+    badge: str = Field(
+        default="",
+        max_length=24,
+        description="Tiny offer sticker from the "
+        "brief, e.g. '20% OFF', 'NEW', '2 FOR 1'; empty if there is no offer",
+    )
+    cta: str = Field(min_length=2, max_length=36, description="Call to action, 2-5 words")
+
+    def _drop_stray_emphasis(self, text: str) -> None:
+        # Not a repairable error: the emphasis only decorates, so ignore a bad one.
+        self.emphasis = self.emphasis.strip()
+        if self.emphasis and self.emphasis.lower() not in " ".join(text.split()).lower():
+            self.emphasis = ""
+
+
+class PostLayoutOut(_SlotsOut):
+    layout: PostLayoutName = Field(description="One of the layouts listed in the prompt")
+    headline: str = Field(min_length=3, max_length=80, description="Big headline, <= 8 words")
+    subline: str = Field(default="", max_length=140, description="One supporting line, <= 16 words")
+
+    @model_validator(mode="after")
+    def _emphasis(self) -> PostLayoutOut:
+        self._drop_stray_emphasis(self.headline)
+        return self
+
+
+class ReelLayoutOut(_SlotsOut):
+    layout: ReelLayoutName = Field(description="One of the layouts listed in the prompt")
+    hook: str = Field(min_length=3, max_length=80, description="Opening line, <= 8 words")
+    detail: str = Field(
+        min_length=3,
+        max_length=110,
+        description="Product/offer line shown with the photo, <= 12 words",
+    )
+
+    @model_validator(mode="after")
+    def _emphasis(self) -> ReelLayoutOut:
+        self._drop_stray_emphasis(self.hook)
+        return self
+
+
+def _template_brand(job: Path, brand: dict, image: str | None) -> templates.Brand:
+    primary, secondary = brand["colors"]
+    pair = fonts.pick_fonts(brand["font"], brand.get("tone", ""))
+    return templates.Brand(
+        name=brand["name"],
+        palette=Palette.from_brand(primary, secondary),
+        fonts=pair,
+        font_css=fonts.stage_fonts(job, pair.families),
+        photo=image,
+    )
+
+
+def build_template_post(data: PostLayoutOut, *, job: Path, brand: dict, image: str | None) -> str:
+    log.info("post_layout", layout=data.layout, scheme=data.scheme)
+    copy = templates.PostCopy(headline=data.headline, emphasis=data.emphasis,
+                              subline=data.subline, badge=data.badge, cta=data.cta)  # fmt: skip
+    return templates.build_post(data.layout, data.scheme, copy, _template_brand(job, brand, image))
+
+
+def build_template_reel(data: ReelLayoutOut, *, job: Path, brand: dict, image: str | None,
+                        seconds: int) -> str:  # fmt: skip
+    log.info("reel_layout", layout=data.layout, scheme=data.scheme)
+    copy = templates.ReelCopy(hook=data.hook, detail=data.detail, cta=data.cta,
+                              emphasis=data.emphasis, badge=data.badge)  # fmt: skip
+    return templates.build_reel(data.layout, data.scheme, copy,
+                                _template_brand(job, brand, image), seconds=seconds)  # fmt: skip
+
+
+def _freeform_fonts(job: Path, brand: dict) -> dict[str, str]:
+    pair = fonts.pick_fonts(brand["font"], brand.get("tone", ""))
+    primary, secondary = brand["colors"]
+    return {"primary": primary, "secondary": secondary, "font": pair.display,
+            "font_css": fonts.stage_fonts(job, pair.families)}  # fmt: skip
+
+
+def build_freeform_post(data: PostDesignOut, *, job: Path, brand: dict, image: str | None) -> str:
+    return html_media.build_post_html(**data.model_dump(), **_freeform_fonts(job, brand))
+
+
+def build_freeform_reel(data: ReelSceneOut, *, job: Path, brand: dict, image: str | None,
+                        seconds: int) -> str:  # fmt: skip
+    return html_media.build_reel_html(**data.model_dump(), **_freeform_fonts(job, brand),
+                                      seconds=seconds)  # fmt: skip
+
+
 def _mock_media(state: CampaignState, ext: str, content_type: str,
                 render: Callable[[Path, str, str], Path]) -> dict:  # fmt: skip
     primary, secondary = state["brand_catalog"]["colors"]
@@ -121,7 +233,7 @@ def _llm_media(
     needs_gsap: bool = False,
     extra_variables: dict[str, Any] | None = None,
 ) -> dict:
-    """LLM writes the fragments -> template -> render -> upload, in the scratch dir."""
+    """LLM writes the slots/fragments -> page -> render -> upload, in the scratch dir."""
     settings = get_settings()
     brand = state["brand_catalog"]
     primary, secondary = brand["colors"]
@@ -141,12 +253,17 @@ def _llm_media(
             model=settings.llm_model_smart,
             variables={
                 "shop_name": brand["name"],
+                "tone": brand.get("tone", "friendly"),
                 "primary": primary,
                 "secondary": secondary,
                 "font": brand["font"],
                 "image_line": f"Product photo file: {image} (use exactly this name)"
                 if image
                 else "No product photo is available; use typography and shapes.",
+                "photo_line": "A product photo is available."
+                if image
+                else "No product photo is available (layouts show the shop's initial "
+                "instead), so prefer layouts that do not depend on the photo.",
                 "creative_brief": as_json(state["creative_brief"]),
                 "revision_notes": revision_notes(state),
                 **(extra_variables or {}),
@@ -154,8 +271,7 @@ def _llm_media(
         )
         usage = result.usage.as_record()
         try:
-            html = build_html(**result.data.model_dump(), primary=primary,
-                              secondary=secondary, font=brand["font"])  # fmt: skip
+            html = build_html(result.data, job=job, brand=brand, image=image)
             (job / "index.html").write_text(html, encoding="utf-8")
             out = render(job, tmp / f"output.{ext}")
             get_storage().upload_file(key, out, content_type)
@@ -169,36 +285,50 @@ def _llm_media(
 
 @agent_node("ReelProductionAgent", on_error="state")
 def reel_agent(state: CampaignState) -> dict:
-    if get_settings().mock_mode:
+    settings = get_settings()
+    if settings.mock_mode:
         simulate_llm_latency()
         return _mock_media(state, "mp4", "video/mp4", render_mock_reel)
-    seconds = get_settings().reel_seconds
+    seconds = settings.reel_seconds
+    if settings.visual_mode == "freeform":
+        prompt, model, build = "reel", ReelSceneOut, build_freeform_reel
+    else:
+        prompt, model, build = "reel_layout", ReelLayoutOut, build_template_reel
     return _llm_media(
         state,
-        prompt_name="reel",
-        output_model=ReelSceneOut,
-        build_html=functools.partial(html_media.build_reel_html, seconds=seconds),
+        prompt_name=prompt,
+        output_model=model,
+        build_html=functools.partial(build, seconds=seconds),
         render=html_media.render_reel,
         ext="mp4",
         content_type="video/mp4",
         needs_gsap=True,
-        extra_variables={"seconds": seconds},
+        extra_variables={
+            "seconds": seconds,
+            "layouts": templates.layout_menu(templates.REEL_LAYOUTS),
+        },  # fmt: skip
     )
 
 
 @agent_node("StaticPostAgent", on_error="state")
 def static_post_agent(state: CampaignState) -> dict:
-    if get_settings().mock_mode:
+    settings = get_settings()
+    if settings.mock_mode:
         simulate_llm_latency()
         return _mock_media(state, "png", "image/png", render_mock_post)
+    if settings.visual_mode == "freeform":
+        prompt, model, build = "static_post", PostDesignOut, build_freeform_post
+    else:
+        prompt, model, build = "post_layout", PostLayoutOut, build_template_post
     return _llm_media(
         state,
-        prompt_name="static_post",
-        output_model=PostDesignOut,
-        build_html=html_media.build_post_html,
+        prompt_name=prompt,
+        output_model=model,
+        build_html=build,
         render=html_media.render_post,
         ext="png",
         content_type="image/png",
+        extra_variables={"layouts": templates.layout_menu(templates.POST_LAYOUTS)},
     )
 
 

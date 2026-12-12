@@ -93,7 +93,10 @@ class Settings(BaseSettings):
     hyperframes_binary: str = "hyperframes"
     chrome_binary: str = "chrome-headless-shell"  # STATIC_POST screenshots
     gsap_js_path: str = "/opt/vendor/gsap.min.js"
-    reel_seconds: int = 10
+    # "template": the LLM fills the slots of our designed layouts (polished even with a
+    # small model); "freeform": the LLM writes the HTML/CSS/GSAP itself.
+    visual_mode: Literal["template", "freeform"] = "template"
+    reel_seconds: int = Field(default=10, ge=5, le=60)
     reel_quality: Literal["draft", "standard", "high"] = "standard"
     render_timeout_seconds: int = 300
     # Whole-pipeline budget per campaign (Celery soft time limit; the hard limit is 60s

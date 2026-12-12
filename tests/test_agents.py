@@ -350,6 +350,12 @@ SAFE_TREND = {"local_hook": "the first cool evening in Bengaluru", "safe_to_use"
               "reason": "pleasant weather"}  # fmt: skip
 POST = {"css": "#t{position:absolute;top:600px;color:#fff;font-size:80px}",
         "body": '<img src="product.jpg" alt=""><div id="t">Chai Corner: 20% off</div>'}  # fmt: skip
+POST_SLOTS = {"layout": "split", "scheme": "brand", "headline": "Diwali chai, 20% off",
+              "emphasis": "20% off", "subline": "Masala chai with fresh ginger, all week.",
+              "badge": "20% OFF", "cta": "Drop by today"}  # fmt: skip
+REEL_SLOTS = {"layout": "kinetic", "scheme": "dark", "hook": "Diwali is near, chai is ready",
+              "emphasis": "chai", "detail": "Masala chai at 20% off all week",
+              "badge": "20% OFF", "cta": "Drop by today"}  # fmt: skip
 REEL = {
     "css": "#hook{top:200px;font-size:96px}",
     "body": '<h1 id="hook" class="clip" data-start="0" data-duration="5" '
@@ -543,33 +549,70 @@ def test_news_degrades_without_any_source(shop, fake_llm, monkeypatch):
 # Static post and reel
 
 
-def test_real_mode_static_post_renders_llm_html_with_local_photo(
+def test_real_mode_static_post_fills_a_designed_layout(
     shop, fake_llm, product_photo, fake_renderers, test_bucket
 ):
     seen, _ = fake_renderers
-    fake_llm.script["PostDesignOut"] = [POST]
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS]
     campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
     assert campaign.minio_output_key.endswith(".png")
     job = seen[0]
-    assert job["files"] == ["index.html", "product.jpg"]  # photo staged next to the page
-    assert POST["body"] in job["html"] and "--brand-primary: #7B3F00" in job["html"]
-    assert "Product photo file: product.jpg" in fake_llm.user_prompt("PostDesignOut")
+    assert job["files"] == ["fonts", "index.html", "product.jpg"]  # photo + fonts staged
+    html = job["html"]
+    assert 'Diwali chai, <span class="em">20% off</span>' in html and "Chai Corner" in html
+    assert 'src: url("fonts/poppins-latin-800-normal.woff2")' in html  # real Poppins
+    assert "--bg: #7B3F00" in html and 'src="product.jpg"' in html
+    prompt = fake_llm.user_prompt("PostLayoutOut")
+    assert "A product photo is available." in prompt and "- split:" in prompt
     agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]
     assert "StaticPostAgent" in agents
 
 
-def test_real_mode_reel_uses_hyperframes_template(
+def test_real_mode_reel_fills_an_animated_layout(
     shop, fake_llm, product_photo, fake_renderers, test_bucket
 ):
+    seen, _ = fake_renderers
+    fake_llm.script["ReelLayoutOut"] = [REEL_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.REEL))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    job = seen[0]
+    assert job["files"] == ["fonts", "gsap.min.js", "index.html", "product.jpg"]
+    html = job["html"]
+    assert 'data-composition-id="reel"' in html and 'data-duration="5"' in html
+    assert 'window.__timelines["reel"] = tl' in html and "Masala chai at 20% off" in html
+    assert "Video length: 5 seconds" in fake_llm.user_prompt("ReelLayoutOut")
+
+
+def test_freeform_mode_renders_llm_html_with_local_photo(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, settings_env
+):
+    settings_env(visual_mode="freeform")
+    seen, _ = fake_renderers
+    fake_llm.script["PostDesignOut"] = [POST]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    job = seen[0]
+    assert job["files"] == ["fonts", "index.html", "product.jpg"]
+    assert POST["body"] in job["html"] and "--brand-primary: #7B3F00" in job["html"]
+    assert '"Poppins", "Liberation Sans"' in job["html"]  # bundled font, loaded locally
+    assert "Product photo file: product.jpg" in fake_llm.user_prompt("PostDesignOut")
+
+
+def test_freeform_reel_uses_hyperframes_template(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, settings_env
+):
+    settings_env(visual_mode="freeform")
     seen, _ = fake_renderers
     fake_llm.script["ReelSceneOut"] = [REEL]
     campaign = run(make_campaign(shop, CampaignFormat.REEL))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
     job = seen[0]
-    assert job["files"] == ["gsap.min.js", "index.html", "product.jpg"]
+    assert job["files"] == ["fonts", "gsap.min.js", "index.html", "product.jpg"]
     html = job["html"]
     assert 'data-composition-id="reel"' in html and 'data-duration="5"' in html
     assert REEL["timeline_js"] in html and 'window.__timelines["reel"] = tl' in html
@@ -577,8 +620,9 @@ def test_real_mode_reel_uses_hyperframes_template(
 
 
 def test_unsafe_llm_html_is_repaired_before_rendering(
-    shop, fake_llm, product_photo, fake_renderers, test_bucket
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, settings_env
 ):
+    settings_env(visual_mode="freeform")
     seen, _ = fake_renderers
     evil = POST | {"body": '<img src="http://minio:9000/sellorita-media/secret.png">'}
     fake_llm.script["PostDesignOut"] = [evil, POST]
@@ -595,12 +639,12 @@ def test_render_failure_is_retried_and_its_tokens_are_still_counted(
 ):
     seen, failures = fake_renderers
     failures["count"] = 1
-    fake_llm.script["PostDesignOut"] = [POST, POST]
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS, POST_SLOTS]
     campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW
     assert campaign.retry_count == 1 and len(seen) == 2
-    retry_prompt = fake_llm.user_prompt("PostDesignOut", 1)
+    retry_prompt = fake_llm.user_prompt("PostLayoutOut", 1)
     assert "chrome exited 1: boom" in retry_prompt  # the render error became QA feedback
     agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]
     assert agents.count("StaticPostAgent") == 2  # the failed attempt's tokens are recorded too

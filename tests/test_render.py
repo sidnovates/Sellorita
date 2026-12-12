@@ -1,4 +1,5 @@
-"""html_media (templates, safety checks, lint parsing) and the weather/news sources.
+"""html_media (templates, safety checks, lint parsing), the designed layouts (palette,
+fonts, templates) and the weather/news sources.
 
 The last two tests drive real HyperFrames and Chrome. They run only where those are
 installed (the worker image) and are skipped elsewhere.
@@ -7,6 +8,7 @@ installed (the worker image) and are skipped elsewhere.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from datetime import date
@@ -17,9 +19,10 @@ import pytest
 
 from common.settings import get_settings
 from worker import sources
-from worker.agents.production import PostDesignOut, ReelSceneOut
-from worker.renderers import html_media
+from worker.agents.production import PostDesignOut, PostLayoutOut, ReelLayoutOut, ReelSceneOut
+from worker.renderers import fonts, html_media, templates
 from worker.renderers.mock_media import RenderError, probe
+from worker.renderers.palette import VARIANTS, Palette, contrast
 
 # --- Safety checks on LLM fragments -----------------------------------------------------------
 
@@ -155,6 +158,147 @@ def test_no_headlines_without_news_api_key(monkeypatch):
         assert sources.fetch_headlines("Pune", date(2026, 12, 5)) == []
     finally:
         get_settings.cache_clear()
+
+
+# --- Palette: every scheme is readable, whatever colours the shop picked -------------------------
+
+BRAND_COLOURS = [
+    ("#7B3F00", "#F5DEB3"),  # brown + wheat (the test shop)
+    ("#FFFFFF", "#FFFFFF"),  # all white
+    ("#000000", "#000000"),  # all black
+    ("#808080", "#7F7F7F"),  # mid grey, the worst case for contrast
+    ("#F5E663", "#FFFFFF"),  # pale yellow + white
+    ("#1E5631", "#F2C14E"),
+    ("#0000FF", "#FF0000"),
+]
+
+
+@pytest.mark.parametrize(("primary", "secondary"), BRAND_COLOURS)
+def test_every_scheme_meets_wcag_contrast(primary, secondary):
+    palette = Palette.from_brand(primary, secondary)
+    for variant in VARIANTS:
+        s = palette.scheme(variant)
+        assert contrast(s.fg, s.bg) >= 4.5, (variant, s)
+        assert contrast(s.muted, s.bg) >= 4.5, (variant, s)
+        assert contrast(s.accent, s.bg) >= 3.0, (variant, s)
+        assert contrast(s.on_accent, s.accent) >= 4.5, (variant, s)
+
+
+def test_brand_scheme_keeps_the_shops_colours_when_they_work():
+    s = Palette.from_brand("#7B3F00", "#F5DEB3").scheme("brand")
+    assert (s.bg, s.accent) == ("#7B3F00", "#F5DEB3")
+
+
+# --- Fonts ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("brand_font", "tone", "expected"),
+    [
+        ("Poppins", "friendly", fonts.FontPair("Poppins", "Nunito", "Caveat")),
+        ("Comic Sans", "Premium, elegant", fonts.FontPair("Playfair Display", "Inter")),
+        ("playfair-display", "friendly", fonts.FontPair("Playfair Display", "Nunito", "Caveat")),
+        ("Nunito", "warm", fonts.FontPair("Nunito", "Inter", "Caveat")),
+        ("", "", fonts.DEFAULT_PAIR),
+    ],
+)
+def test_font_pairing_uses_the_shops_font_when_bundled_else_the_tone(brand_font, tone, expected):
+    assert fonts.pick_fonts(brand_font, tone) == expected
+
+
+def test_every_bundled_font_file_exists_and_is_staged_by_relative_path(tmp_path):
+    families = fonts.bundled_families()
+    assert "Poppins" in families  # the shop form's default must never fall back to Arial
+    css = fonts.stage_fonts(tmp_path, families)
+    for family in families:
+        for face in fonts.manifest()[family]["faces"]:
+            for item in face["files"]:
+                assert (tmp_path / "fonts" / Path(item["file"]).name).stat().st_size > 1000
+    assert 'url("fonts/' in css and "://" not in css
+    assert fonts.nearest_weight("Anton", 800) == 400  # never fake a bold the font lacks
+
+
+# --- Layout templates -----------------------------------------------------------------------------
+
+
+def _brand(tmp_path, photo: str | None = "product.jpg") -> templates.Brand:
+    pair = fonts.pick_fonts("Poppins", "friendly")
+    return templates.Brand("Chai <Corner>", Palette.from_brand("#7B3F00", "#F5DEB3"), pair,
+                           fonts.stage_fonts(tmp_path, pair.families), photo)  # fmt: skip
+
+
+EVIL = '<script>alert("x")</script>'
+
+
+@pytest.mark.parametrize("layout", list(templates.POST_LAYOUTS))
+@pytest.mark.parametrize("photo", ["product.jpg", None])
+def test_post_layouts_build_for_every_scheme_and_escape_model_text(tmp_path, layout, photo):
+    copy = templates.PostCopy(headline=f"Masala chai {EVIL}", emphasis="masala chai",
+                              subline=EVIL, badge="20% OFF", cta=EVIL)  # fmt: skip
+    for variant in VARIANTS:
+        page = templates.build_post(layout, variant, copy, _brand(tmp_path, photo))
+        assert '<div id="stage">' in page and 'data-fit="' in page
+        assert EVIL not in page and "&lt;script&gt;" in page
+        assert "Chai &lt;Corner&gt;" in page
+        assert "{{" not in page and "}}" not in page  # no f-string brace left behind
+        assert ('src="product.jpg"' in page) == bool(photo)
+
+
+def test_offer_layout_without_any_offer_falls_back_to_the_poster(tmp_path):
+    page = templates.build_post("offer_burst", "brand", templates.PostCopy(headline="Hello"),
+                                _brand(tmp_path))  # fmt: skip
+    assert "burst" not in page and 'id="dots"' in page
+
+
+def test_emphasis_is_wrapped_case_insensitively():
+    assert templates.rich("Fresh chai & more", "CHAI") == (
+        'Fresh <span class="em">chai</span> &amp; more'
+    )
+    assert templates.rich("Fresh chai today", "chai today", "tag", words=True) == (
+        '<span class="w">Fresh</span> <span class="w tag">chai</span> '
+        '<span class="w tag">today</span>'
+    )
+
+
+_CLIP = re.compile(r'<div id="([\w-]+)" class="clip[^"]*" data-start="([\d.]+)" '
+                   r'data-duration="([\d.]+)" data-track-index="(\d+)"')  # fmt: skip
+
+
+@pytest.mark.parametrize("layout", list(templates.REEL_LAYOUTS))
+@pytest.mark.parametrize("seconds", [5, 10, 30])
+def test_reel_layouts_satisfy_the_hyperframes_contract(tmp_path, layout, seconds):
+    copy = templates.ReelCopy(hook=f"Rainy evening? {EVIL}", detail="Chai, 20% off",
+                              cta="Visit today", emphasis="rainy", badge="20% OFF")  # fmt: skip
+    page = templates.build_reel(layout, "brand", copy, _brand(tmp_path), seconds=seconds)
+    assert f'data-duration="{seconds}" data-width="1080" data-height="1920"' in page
+    assert '<script src="gsap.min.js"></script>' in page
+    assert 'window.__timelines["reel"] = tl' in page and "$" not in page
+    assert EVIL not in page
+    clips = _CLIP.findall(page)
+    assert len(clips) == 4
+    assert len({track for *_, track in clips}) == 4  # one track per clip
+    for _, start, duration, _ in clips:
+        assert 0 <= float(start) and float(start) + float(duration) <= seconds + 1e-9
+
+
+def test_reel_acts_are_ordered_for_any_length():
+    for seconds in range(templates.MIN_REEL_SECONDS, 61):
+        beats = templates.Beats.for_length(seconds)
+        assert 1.0 <= beats.t1 < beats.t2 - 0.9 and beats.seconds - beats.t2 >= 2.0
+    with pytest.raises(ValueError):
+        templates.Beats.for_length(3)
+
+
+def test_slot_models_drop_a_stray_emphasis_but_reject_unknown_layouts():
+    post = PostLayoutOut(layout="split", scheme="light", headline="Chai at 20% off",
+                         emphasis="20% OFF", cta="Visit today")  # fmt: skip
+    assert post.emphasis == "20% OFF"
+    post = PostLayoutOut(layout="split", scheme="light", headline="Chai at 20% off",
+                         emphasis="samosa", cta="Visit today")  # fmt: skip
+    assert post.emphasis == ""  # decoration only: ignored rather than sent back for repair
+    with pytest.raises(ValueError, match="layout"):
+        ReelLayoutOut(layout="carousel", scheme="brand", hook="Hi there", detail="Chai",
+                      cta="Visit")  # fmt: skip
 
 
 # --- Real renderers (worker image only) ----------------------------------------------------------

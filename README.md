@@ -53,13 +53,27 @@ append `:free` for OpenRouter's rate-limited free endpoint).
 | NewsTrend | Open-Meteo weather (no key) + NewsAPI headlines (`NEWS_API_KEY`, optional); the LLM picks one safe local hook or none |
 | CreativeDirector | LLM writes the brief (hook, script, caption, hashtags, CTA, theme) |
 | CopyTweet | LLM adapts the brief to <= 280 characters including hashtags |
-| StaticPost | LLM writes HTML/CSS fragments; headless Chrome screenshots them to a 1080x1080 PNG |
-| ReelProduction | LLM writes HTML/CSS + GSAP tweens; HyperFrames lints and renders a 1080x1920 MP4 (`REEL_SECONDS`) |
+| StaticPost | LLM picks one of 6 designed layouts + a colour scheme and writes its text; headless Chrome screenshots it to a 1080x1080 PNG |
+| ReelProduction | LLM picks one of 4 animated layouts + a colour scheme and writes its text; HyperFrames lints and renders a 1080x1920 MP4 (`REEL_SECONDS`, 5-60) |
 
 STATIC_POST and REEL need `chrome-headless-shell`, `hyperframes` and GSAP (`GSAP_JS_PATH`), which the
 worker image provides; on Windows, run that image or keep `MOCK_MODE=true` for those formats. LLM
 HTML is checked before rendering (no URLs, network APIs or extra `<script>` tags) and gets the
 product photo as a local file, so pages never need the network.
+
+**Visual design (`VISUAL_MODE`).** By default (`template`) the model only fills slots (layout,
+scheme, headline, emphasised words, subline, badge, CTA) of hand-made layouts in
+`worker/renderers/templates.py`, which is what makes a small free model look good. The code owns the
+rest: `palette.py` derives contrast-checked colour schemes (WCAG AA) from the shop's two colours, and
+`fonts.py` pairs fonts by tone from 11 bundled Google Fonts (`worker/assets/fonts/`, OFL, vendored by
+`scripts/vendor_fonts.py`), so renders never fall back to Arial and never need the network.
+`VISUAL_MODE=freeform` brings back the original path where the model writes the HTML/CSS/GSAP itself.
+To look at every layout without an LLM, DB or MinIO (writes to `renders/templates/`):
+
+```bash
+python scripts/render_templates.py --photo path/to/product.jpg            # 6 posts x 3 schemes
+python scripts/render_templates.py --reels --layouts kinetic --schemes dark --tone premium
+```
 
 Prompts live in `services/agent_worker/worker/prompts/{agent}/v{N}.md`. Agents use the newest
 version; pin one with `PROMPT_VERSIONS='{"copy_tweet": "v1"}'`. Each campaign's
