@@ -88,7 +88,8 @@ def main() -> None:
             manifest[family] = {"package": f"@fontsource/{package}@{version}",
                                 "category": category, "faces": faces}  # fmt: skip
             print(f"{family}: {', '.join(map(str, weights))}")
-    (OUT / "fonts.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    manifest_text = json.dumps(manifest, indent=1) + "\n"
+    (OUT / "fonts.json").write_text(manifest_text, encoding="utf-8", newline="\n")
     size = sum(p.stat().st_size for p in OUT.rglob("*.woff2"))
     print(f"wrote {OUT} ({size / 1024:.0f} KiB of woff2)")
 

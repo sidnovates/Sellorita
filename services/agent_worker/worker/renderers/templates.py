@@ -145,8 +145,8 @@ html, body { overflow: hidden; background: var(--bg); }
   font-size: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cta { display: inline-flex; align-items: center; justify-content: center;
   background: var(--accent); color: var(--on-accent); font-weight: var(--body-strong);
-  font-size: 34px; line-height: 1; padding: 24px 44px; border-radius: 999px;
-  white-space: nowrap; box-shadow: 0 12px 30px rgba(0,0,0,.2); }
+  font-size: 34px; line-height: 1; padding: .7em 1.3em; border-radius: 999px;
+  white-space: nowrap; max-width: 100%; box-shadow: 0 12px 30px rgba(0,0,0,.2); }
 .badge { position: absolute; display: flex; align-items: center; justify-content: center;
   text-align: center; border-radius: 50%; background: var(--accent); color: var(--on-accent);
   box-shadow: 0 16px 40px rgba(0,0,0,.28); z-index: 5; }
@@ -169,6 +169,16 @@ html, body { overflow: hidden; background: var(--bg); }
 # HyperFrames both wait for document.fonts.ready before capturing).
 FIT_JS = """
 (function () {
+  function over(el, maxH) {
+    if (el.offsetHeight > maxH + 1) return true;
+    var line = el.querySelector('.line');  // single-line pills: the text must clear the padding
+    if (line) {
+      var cs = getComputedStyle(el);
+      var room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      return line.offsetWidth > room + 1;
+    }
+    return el.scrollWidth > el.clientWidth + 1;
+  }
   function fit() {
     document.querySelectorAll('[data-fit]').forEach(function (el) {
       var min = parseFloat(el.getAttribute('data-fit')) || 24;
@@ -176,8 +186,7 @@ FIT_JS = """
       if (!el.dataset.base) el.dataset.base = parseFloat(getComputedStyle(el).fontSize);
       var size = parseFloat(el.dataset.base);
       el.style.fontSize = size + 'px';
-      for (var i = 0; i < 80 && size > min &&
-           (el.offsetHeight > maxH + 1 || el.scrollWidth > el.clientWidth + 1); i++) {
+      for (var i = 0; i < 80 && size > min && over(el, maxH); i++) {
         size = Math.max(min, size * 0.95);
         el.style.fontSize = size + 'px';
       }
@@ -246,7 +255,12 @@ def _sub(text: str, max_h: int, element_id: str = "sub") -> str:
 
 
 def _cta(text: str, element_id: str = "cta") -> str:
-    return f'<div id="{element_id}" class="cta">{esc(text)}</div>' if text.strip() else ""
+    # data-fit shrinks a long CTA ("Swing by Scoop Street today!") instead of letting the
+    # pill run past its card: it is nowrap and capped at its container's width.
+    if not text.strip():
+        return ""
+    line = f'<span class="line">{esc(text)}</span>'
+    return f'<div id="{element_id}" class="cta" data-fit="20">{line}</div>'
 
 
 # --- Post layouts (1080x1080) ---------------------------------------------------------------
@@ -548,7 +562,7 @@ REEL_BASE_CSS = """
 .clip { position: absolute; }
 .clip.full { left: 0; top: 0; width: 1080px; height: 1920px; }
 .w { display: inline-block; }
-.cta { font-size: 56px; padding: 38px 76px; }
+.cta { font-size: 56px; }
 .shop { font-size: 32px; }
 """
 
