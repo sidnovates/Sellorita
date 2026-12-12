@@ -28,6 +28,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 from common.logger import get_logger
 from common.schemas import CampaignState, LLMUsage
+from common.settings import get_settings
 
 _log = get_logger("worker.agents")
 
@@ -40,6 +41,13 @@ def estimate_tokens(text: str) -> int:
     """~4 characters per token: the usual rough estimate for English text. Used to make
     mock-mode usage numbers plausible; real calls report exact counts."""
     return max(1, len(text) // 4)
+
+
+def simulate_llm_latency() -> None:
+    """Mock mode only: stand in for an LLM call's latency (MOCK_LLM_LATENCY_SECONDS)."""
+    seconds = get_settings().mock_llm_latency_seconds
+    if seconds > 0:
+        time.sleep(seconds)
 
 
 def agent_node(

@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     # Make the QA critic reject the first N attempts, to demo/test the retry loop and
     # the FAILED path. 0 = always pass; > QA_MAX_RETRIES = campaign ends FAILED.
     mock_qa_failures: int = 0
+    # Seconds each would-be LLM call sleeps (creative brief, then tweet/post/reel), so a
+    # mock campaign takes about as long as a real one. 0 for tests and local dev; the load
+    # test sets it so the queue builds up and KEDA has something to scale on.
+    mock_llm_latency_seconds: float = 0.0
 
     # --- Derived connection URLs -----------------------------------------------------
     @property

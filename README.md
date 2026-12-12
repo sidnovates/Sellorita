@@ -167,8 +167,9 @@ and migrations drift apart.
   `//send ip...` comment is not valid nginx syntax (use `#`).
 * **Jenkins eval gate:** after the unit tests, run `python evals/run_evals.py` in the test
   environment (same image and env vars as the worker, plus the repo's `evals/` folder) and fail
-  the stage on a non-zero exit; archive `evals/reports/*.json`. In CI with `MOCK_MODE=true` it
-  takes seconds and costs nothing; a nightly job with `MOCK_MODE=false` measures the real model.
+  the stage on a non-zero exit; archive `evals/reports/*.json`. CI always runs it with
+  `MOCK_MODE=true` (seconds, no LLM calls). Real-model runs (`MOCK_MODE=false`) are done by hand and
+  kept small (e.g. `--formats TWEET`), because the free model is rate-limited.
 * **KEDA:** tasks land in the Redis list `campaigns` on DB 0 (`LLEN campaigns` = queue length).
 * **Presigned URLs through the ingress:** route `/sellorita-media/` to MinIO with the path and `Host`
   unchanged, and set `MINIO_PUBLIC_ENDPOINT` to the ingress origin (see DESIGN.md 4.2).
@@ -202,15 +203,14 @@ Vault, Elasticsearch/Kibana and Jenkins side by side.
   `kubectl apply -k` of `k8s/kustomization.yaml` with the images pinned to `${BUILD_NUMBER}`. Every
   manifest change (probes, resources, HPA, KEDA) is applied, not only the image tag. Deploys run on
   `main` only.
-* **Jenkins credentials:** `dockerhub-creds` (username/password) and, for the real-LLM eval gate,
-  `openrouter-api-key` (Secret text). Stage 3a (mock smoke) runs on every build; Stage 3b runs the
-  3 TWEET golden cases against the real model when prompts, agents, the LLM client or `evals/`
-  changed, or when the job is built with `REAL_EVALS=true`.
+* **Jenkins credentials:** `dockerhub-creds` (username/password) only. Tests and the eval gate run
+  with `MOCK_MODE=true`, so CI never calls the LLM.
 * **Capacity:** `agent-worker` requests 500m / 1 GiB and may use 2 CPU / 2 GiB while rendering
   (`/dev/shm` counts against it); KEDA scales it 1 → 3 at 2 queued tasks per pod. The API HPA keeps
   2-4 replicas. Each pod gets only the Vault secrets it uses (Beat gets none, the API no LLM key).
-* **LLM model:** the ConfigMap uses the paid Nemotron endpoint, so the key in Vault needs OpenRouter
-  credits. The `:free` variant is rate-limited and fails the load test.
+* **LLM model:** the ConfigMap uses OpenRouter's free Nemotron endpoint (`:free`, reasoning
+  `medium`). It is rate-limited per minute and per day, so CI and the load test run in mock mode;
+  real generations are for one-at-a-time demos from the dashboard.
 * **AppArmor:** most pods (and ingress-nginx) run with `appArmorProfile: Unconfined`. That was needed
   on this Ubuntu 25.04 host, whose newer AppArmor policy conflicts with the container runtime of
   K3s v1.30. Keep it while the VM stays on that combination; re-test without it after a K3s upgrade.
@@ -219,10 +219,18 @@ Vault, Elasticsearch/Kibana and Jenkins side by side.
 
 ```bash
 kubectl get hpa,deploy -n sellorita -w            # second terminal: watch agent-worker 1 -> 3
-python scripts/load_test.py --count 15            # http://localhost by default
-python scripts/load_test.py --base-url http://localhost:8080 --formats TWEET   # cheaper run
+python scripts/load_test.py --count 15            # on the VM; http://localhost by default
+python scripts/load_test.py --skip-k8s --base-url http://localhost:8000   # docker compose (mock)
 ```
+
+Runs entirely in **mock mode**, so it never touches the rate-limited free LLM. On the cluster it
+first runs `kubectl set env deployment/agent-worker MOCK_MODE=true MOCK_LLM_LATENCY_SECONDS=15`
+(each would-be LLM call sleeps 15 s, so a campaign takes ~30 s and the queue builds up for KEDA),
+and when it finishes, fails or is interrupted it removes those overrides again, so the workers go
+back to the ConfigMap's real-LLM settings. Both switches roll the workers. If the restore ever
+fails, the script prints the `kubectl set env ... MOCK_MODE- MOCK_LLM_LATENCY_SECONDS-` command.
 
 It creates a shop with a product photo, sends 15 concurrent `POST /api/v1/campaigns/generate`
 (round-robin TWEET/STATIC_POST/REEL), prints accept latency, then polls until every campaign
-leaves QUEUED/PROCESSING. Exit 0 only if all reached `PENDING_REVIEW`.
+leaves QUEUED/PROCESSING. Exit 0 only if all reached `PENDING_REVIEW`. `--mock-latency` changes
+the simulated LLM time.
