@@ -5,6 +5,7 @@ project_name: sellorita
 
 # --- Centralized Component Versions (Infrastructure as Code) -----------------
 vault_version: "1.17.2"
+vault_helm_chart_version: "0.35.0"
 k3s_version: "v1.30.2+k3s1"
 keda_version: "2.14.0"
 helm_version: "v3.15.2"

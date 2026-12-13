@@ -14,8 +14,11 @@ data:
   APP_ENV: "prod"
   LOG_LEVEL: "INFO"
   LOG_JSON: "true"
-  # Real LLM + HyperFrames/Chrome rendering (requires real LLM_API_KEY in Vault)
-  MOCK_MODE: "false"
+  # Toggle here in one place: "false" uses the real LLM + HyperFrames/Chrome (requires
+  # LLM_API_KEY in Vault); "true" skips LLM/browser calls (set MOCK_LLM_LATENCY_SECONDS
+  # e.g. to "15" when load-testing KEDA queue build-up).
+  MOCK_MODE: "true"
+  MOCK_LLM_LATENCY_SECONDS: "15"
   MOCK_QA_FAILURES: "0"
   MOCK_REEL_SECONDS: "3"
 
@@ -39,9 +42,8 @@ data:
 
   # --- LLM & Rendering Settings ---
   LLM_BASE_URL: "https://openrouter.ai/api/v1"
-  # OpenRouter's free endpoint. It is rate-limited per minute and per day, so anything
-  # that generates many campaigns at once (scripts/load_test.py) switches the workers to
-  # MOCK_MODE for its run instead of calling it.
+  # OpenRouter's free endpoint. It is rate-limited per minute and per day, so set
+  # MOCK_MODE: "true" above before running `scripts/load_test.py` at concurrency.
   LLM_MODEL_FAST: "nvidia/nemotron-3-ultra-550b-a55b:free"
   LLM_MODEL_SMART: "nvidia/nemotron-3-ultra-550b-a55b:free"
   LLM_REASONING: "medium"

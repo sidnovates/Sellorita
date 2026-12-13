@@ -344,6 +344,7 @@
     helm repo update hashicorp
     helm upgrade --install vault hashicorp/vault \
       --namespace vault \
+      --version "{{ vault_helm_chart_version }}" \
       -f "{{ playbook_dir }}/../k8s/vault/vault-values.yaml" \
       --set global.externalVaultAddr="http://{{ ansible_default_ipv4.address }}:{{ vault_port }}" \
       --wait
