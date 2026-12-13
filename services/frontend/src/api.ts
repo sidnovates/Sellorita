@@ -52,6 +52,8 @@ export interface Campaign {
   hashtags: string[];
   minio_output_key: string | null;
   media_url: string | null;
+  variant_keys: string[]; // every rendered layout; minio_output_key is the chosen one
+  variant_urls: string[];
   qa_feedback: string | null;
   retry_count: number;
   error_message: string | null;
@@ -145,4 +147,6 @@ export const api = {
   reject: (id: string, note?: string) =>
     request<Campaign>(`/campaigns/${id}/reject`, { method: "POST", body: json({ note }) }),
   publish: (id: string) => request<Campaign>(`/campaigns/${id}/publish`, { method: "POST" }),
+  selectVariant: (id: string, key: string) =>
+    request<Campaign>(`/campaigns/${id}/variant`, { method: "POST", body: json({ key }) }),
 };

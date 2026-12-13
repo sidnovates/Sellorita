@@ -33,6 +33,7 @@ from common.schemas import (
     CampaignStatus,
     CampaignTrigger,
     CampaignUpdate,
+    CampaignVariantRequest,
     tweet_length,
 )
 from common.storage import Storage
@@ -57,6 +58,7 @@ def campaign_response(campaign: Campaign, storage: Storage) -> CampaignResponse:
     response = CampaignResponse.model_validate(campaign)
     if campaign.minio_output_key:
         response.media_url = storage.presigned_url(campaign.minio_output_key)
+    response.variant_urls = [storage.presigned_url(key) for key in campaign.variant_keys]
     return response
 
 
@@ -153,6 +155,27 @@ async def update_campaign(
     campaign.caption, campaign.hashtags = caption, hashtags
     await commit_and_refresh(session, campaign)
     log.info("campaign_edited", fields=sorted(body.model_dump(exclude_none=True)))
+    return campaign_response(campaign, storage)
+
+
+@router.post("/{campaign_id}/variant", responses=CONFLICT)
+async def select_variant(
+    campaign_id: uuid.UUID, body: CampaignVariantRequest, session: DbSession, storage: StorageDep
+) -> CampaignResponse:
+    """Reviewer picks one of the rendered layouts; it becomes the campaign's media."""
+    campaign = await lock_campaign(session, campaign_id)
+    if campaign.status not in EDITABLE:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"Only PENDING_REVIEW campaigns can change layout, "
+            f"this one is {campaign.status}",
+        )  # fmt: skip
+    if body.key not in campaign.variant_keys:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Not one of this campaign's variants"
+        )
+    campaign.minio_output_key = body.key
+    await commit_and_refresh(session, campaign)
+    log.info("campaign_variant_selected", index=campaign.variant_keys.index(body.key))
     return campaign_response(campaign, storage)
 
 

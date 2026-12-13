@@ -451,6 +451,11 @@ def fake_renderers(monkeypatch):
 
     monkeypatch.setattr(html_media, "render_post", recorder(render_mock_post))
     monkeypatch.setattr(html_media, "render_reel", recorder(render_mock_reel))
+    # Chrome may not be installed here, and the mock renders are flat colour on purpose.
+    from worker.renderers import visual_qa
+
+    monkeypatch.setattr(visual_qa, "audit_page", lambda job, size, times=None: [])
+    monkeypatch.setattr(visual_qa, "blank_problems", lambda media, times=None: [])
     return seen, failures
 
 
@@ -570,6 +575,38 @@ def test_real_mode_static_post_fills_a_designed_layout(
     assert "StaticPostAgent" in agents
 
 
+def test_post_offers_alternative_layouts_without_another_llm_call(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    from common.storage import get_storage
+
+    seen, _ = fake_renderers
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    assert len(campaign.variant_keys) == 3 and campaign.variant_keys[0] == campaign.minio_output_key
+    assert all(get_storage().head(key) for key in campaign.variant_keys)
+    assert len(fake_llm.requests["PostLayoutOut"]) == 1  # same text, other layouts
+    assert len({job["html"] for job in seen}) == 3
+
+
+def test_visual_qa_problem_goes_back_to_the_llm_before_rendering(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, monkeypatch
+):
+    from worker.renderers import visual_qa
+
+    audits = iter([['Text "Diwali chai, 20% off" runs off the canvas'], [], [], []])
+    monkeypatch.setattr(visual_qa, "audit_page", lambda job, size, times=None: next(audits))
+    seen, _ = fake_renderers
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS, POST_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW and campaign.retry_count == 1
+    assert len(seen) == 3  # the broken page was never rendered
+    assert "Visual QA" in fake_llm.user_prompt("PostLayoutOut", 1)
+
+
 def test_shop_logo_is_staged_and_shown_next_to_the_name(
     shop, fake_llm, product_photo, fake_renderers, test_bucket
 ):
@@ -668,7 +705,7 @@ def test_render_failure_is_retried_and_its_tokens_are_still_counted(
     campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW
-    assert campaign.retry_count == 1 and len(seen) == 2
+    assert campaign.retry_count == 1 and len(seen) == 1 + 3  # failed try, then 3 layouts
     retry_prompt = fake_llm.user_prompt("PostLayoutOut", 1)
     assert "chrome exited 1: boom" in retry_prompt  # the render error became QA feedback
     agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]

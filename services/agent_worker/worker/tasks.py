@@ -148,6 +148,9 @@ def _persist(campaign_id: str, final: CampaignState) -> CampaignStatus:
         campaign.caption = brief.get("caption")
         campaign.hashtags = brief.get("hashtags", [])
         campaign.minio_output_key = final.get("artifact_minio_key") if passed else None
+        key = campaign.minio_output_key
+        variants = final.get("variant_keys") or ([key] if key else [])
+        campaign.variant_keys = variants if passed else []
         campaign.qa_feedback = final.get("qa_feedback") or None
         campaign.retry_count = final.get("retry_count", 0)
         campaign.error_message = None if passed else final.get("error")

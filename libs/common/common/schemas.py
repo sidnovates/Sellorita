@@ -126,6 +126,8 @@ class CampaignState(TypedDict, total=False):
 
     # Production layer: None for TWEET (text only)
     artifact_minio_key: str | None
+    # Every rendered option, the chosen one first (posts get alternative layouts)
+    variant_keys: list[str]
 
     # Verification layer
     qa_passed: bool
@@ -209,6 +211,10 @@ class CampaignQueuedResponse(BaseModel):
     status: CampaignStatus
 
 
+class CampaignVariantRequest(BaseModel):
+    key: str = Field(description="One of the campaign's variant_keys")
+
+
 class CampaignUpdate(BaseModel):
     """Reviewer edits before approval. Only the fields sent are changed."""
 
@@ -234,6 +240,8 @@ class CampaignResponse(BaseModel):
     hashtags: list[str]
     minio_output_key: str | None
     media_url: str | None = None  # presigned, public endpoint; None for TWEET / not ready
+    variant_keys: list[str] = []  # every rendered option; minio_output_key is the chosen one
+    variant_urls: list[str] = []  # presigned, same order as variant_keys
     qa_feedback: str | None
     retry_count: int
     error_message: str | None

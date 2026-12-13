@@ -8,6 +8,7 @@ around it (crop, quality gate, focus point). FFmpeg is needed for the muxing tes
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from PIL import Image, ImageDraw
 
 from common.settings import get_settings
 from worker.agents.production import ReelLayoutOut, ReelSceneOut
-from worker.renderers import fonts, html_media, music, photo, templates
+from worker.renderers import fonts, html_media, music, photo, templates, visual_qa
 from worker.renderers.mock_media import render_mock_reel
 from worker.renderers.palette import Palette
 
@@ -213,3 +214,62 @@ def test_freeform_reels_can_animate_with_presets_only():
     assert page.index("function enter(") < page.index('words("#hook", 0.2)')
     with pytest.raises(ValueError, match="presets"):
         ReelSceneOut(css="", body='<h1 class="clip">Chai</h1>', timeline_js="parseFloat(1)")
+
+
+# --- Alternative layouts and visual QA ----------------------------------------------------------
+
+
+def test_alternatives_skip_the_chosen_layout_and_vary_the_scheme(tmp_path):
+    copy = templates.PostCopy(headline="Chai", cta="Visit")  # no offer: no offer_burst
+    alts = templates.alternate_layouts("photo_hero", "brand", copy, _brand(tmp_path), 3)
+    assert alts == [("split", "brand"), ("polaroid", "light"), ("frame", "dark")]
+    cut = templates.alternate_layouts("split", "dark", copy, _brand(tmp_path, cutout="c.png"), 2)
+    assert cut[0] == ("showcase", "dark")
+
+
+needs_chrome = pytest.mark.skipif(
+    not shutil.which(get_settings().chrome_binary), reason="chrome-headless-shell not installed"
+)
+PAGE = """<!doctype html><html><head><style>
+html, body, #stage {{ width: 1080px; height: 1080px; margin: 0; }}
+#stage {{ position: relative; background: #FFFFFF; font: 60px sans-serif; color: #111111; }}
+p {{ position: absolute; margin: 0; }}
+{css}</style></head><body><div id="stage">{body}</div></body></html>"""
+
+
+def _audit(tmp_path, body: str, css: str = "") -> list[str]:
+    (tmp_path / "index.html").write_text(PAGE.format(css=css, body=body), encoding="utf-8")
+    return visual_qa.audit_page(tmp_path, (1080, 1080))
+
+
+@needs_chrome
+def test_audit_passes_a_clean_page(tmp_path):
+    assert _audit(tmp_path, '<p style="left:60px;top:60px">Masala chai</p>'
+                            '<p style="left:60px;top:300px">Visit today</p>') == []  # fmt: skip
+
+
+@needs_chrome
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ('<p style="left:900px;top:60px">Masala chai</p>', "runs off the canvas"),
+        ('<p style="left:60px;top:60px">Masala chai</p><p style="left:80px;top:70px">Visit</p>',
+         "overlaps"),
+        ('<p style="left:60px;top:60px;font-size:12px">Terms apply</p>', "too small"),
+        ('<p style="left:60px;top:60px;color:#EEEEEE">Masala chai</p>', "too little contrast"),
+    ],
+    ids=["off-canvas", "overlap", "tiny", "contrast"],
+)  # fmt: skip
+def test_audit_finds_broken_text(tmp_path, body, problem):
+    problems = _audit(tmp_path, body)
+    assert any(problem in p for p in problems), problems
+    assert not (tmp_path / "__audit.html").exists()
+
+
+def test_blank_image_is_reported(tmp_path):
+    Image.new("RGB", (100, 100), (120, 60, 0)).save(tmp_path / "flat.png")
+    assert visual_qa.blank_problems(tmp_path / "flat.png")
+    image = Image.new("RGB", (100, 100), (120, 60, 0))
+    ImageDraw.Draw(image).text((10, 40), "Chai", fill=(255, 255, 255))
+    image.save(tmp_path / "text.png")
+    assert visual_qa.blank_problems(tmp_path / "text.png") == []

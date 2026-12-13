@@ -335,6 +335,23 @@ def test_only_drafts_are_editable(client):
     assert "PENDING_REVIEW" in response.json()["detail"]
 
 
+def test_reviewer_picks_one_of_the_layouts(client):
+    shop = create_shop(client)["id"]
+    keys = [f"shops/{shop}/outputs/x.png", f"shops/{shop}/outputs/x-v2.png"]
+    draft = make_campaign(shop, CampaignStatus.PENDING_REVIEW, "STATIC_POST",
+                          minio_output_key=keys[0], variant_keys=keys)  # fmt: skip
+    body = client.get(f"/api/v1/campaigns/{draft}").json()
+    assert body["variant_keys"] == keys and len(body["variant_urls"]) == 2
+
+    url = f"/api/v1/campaigns/{draft}/variant"
+    picked = client.post(url, json={"key": keys[1]})
+    assert picked.status_code == 200 and picked.json()["minio_output_key"] == keys[1]
+    assert client.post(url, json={"key": "shops/other/outputs/y.png"}).status_code == 422
+
+    client.post(f"/api/v1/campaigns/{draft}/approve")
+    assert client.post(url, json={"key": keys[0]}).status_code == 409
+
+
 def test_approve_then_publish(client):
     draft = make_campaign(create_shop(client)["id"], CampaignStatus.PENDING_REVIEW)
     approved = client.post(f"/api/v1/campaigns/{draft}/approve", json={"note": "Looks great"})

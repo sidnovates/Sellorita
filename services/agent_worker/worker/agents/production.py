@@ -36,12 +36,12 @@ from pydantic import BaseModel, Field, model_validator
 from common.logger import get_logger
 from common.schemas import TWEET_LIMIT, CampaignState, tweet_length
 from common.settings import get_settings
-from common.storage import get_storage, output_key
+from common.storage import get_storage, output_key, variant_key
 from worker import llm
 from worker.agents.base import USAGE, agent_node, estimate_tokens, simulate_llm_latency
 from worker.agents.creative import Hashtag, as_json, revision_notes
-from worker.renderers import fonts, html_media, music, templates
-from worker.renderers.mock_media import render_mock_post, render_mock_reel
+from worker.renderers import fonts, html_media, music, templates, visual_qa
+from worker.renderers.mock_media import RenderError, render_mock_post, render_mock_reel
 from worker.renderers.music import Mood as MusicMood
 from worker.renderers.palette import VARIANTS, Palette
 from worker.renderers.photo import PreparedLogo, PreparedPhoto
@@ -208,6 +208,22 @@ def build_template_post(data: PostLayoutOut, *, job: Path, brand: dict, assets: 
     return templates.build_post(data.layout, data.scheme, copy, _template_brand(job, brand, assets))
 
 
+def alternate_posts(data: PostLayoutOut, *, job: Path, brand: dict, assets: JobAssets) -> list[str]:
+    """The same text in other layouts, for the reviewer to choose from (no extra LLM call)."""
+    count = get_settings().post_variants - 1
+    if count < 1:
+        return []
+    copy = templates.PostCopy(headline=data.headline, emphasis=data.emphasis,
+                              subline=data.subline, badge=data.badge, cta=data.cta)  # fmt: skip
+    template_brand = _template_brand(job, brand, assets)
+    return [
+        templates.build_post(layout, scheme, copy, template_brand)
+        for layout, scheme in templates.alternate_layouts(
+            data.layout, data.scheme, copy, template_brand, count
+        )
+    ]
+
+
 def build_template_reel(data: ReelLayoutOut, *, job: Path, brand: dict, assets: JobAssets,
                         seconds: int) -> str:  # fmt: skip
     log.info("reel_layout", layout=data.layout, scheme=data.scheme, music=data.music)
@@ -267,12 +283,15 @@ def _llm_media(
     needs_gsap: bool = False,
     extra_variables: dict[str, Any] | None = None,
     finish: Callable[..., Path] | None = None,
+    audit_times: list[float] | None = None,
+    alternates: Callable[..., list[str]] | None = None,
 ) -> dict:
     """LLM writes the slots/fragments -> page -> render -> upload, in the scratch dir."""
     settings = get_settings()
     brand = state["brand_catalog"]
     primary, secondary = brand["colors"]
     key = output_key(state["shop_id"], state["campaign_id"], ext)
+    size = html_media.REEL_SIZE if ext == "mp4" else html_media.POST_SIZE
 
     with scratch_dir(state["campaign_id"]) as tmp:
         job = tmp / "composition"  # only index.html + its assets: HyperFrames scans it
@@ -307,16 +326,57 @@ def _llm_media(
         try:
             html = build_html(result.data, job=job, brand=brand, assets=assets)
             (job / "index.html").write_text(html, encoding="utf-8")
+            _visual_check(job, size, audit_times)  # before spending time on the render
             out = render(job, tmp / f"output.{ext}")
+            _blank_check(out, audit_times)
             if finish:
                 out = finish(result.data, out)
             get_storage().upload_file(key, out, content_type)
+            keys = [key]
+            pages = []
+            if alternates:
+                pages = alternates(result.data, job=job, brand=brand, assets=assets)
+            for n, page in enumerate(pages, start=2):
+                alt = _render_alternate(page, job, tmp / f"output-v{n}.{ext}", size, render)
+                if alt:
+                    alt_key = variant_key(state["shop_id"], state["campaign_id"], n, ext)
+                    get_storage().upload_file(alt_key, alt, content_type)
+                    keys.append(alt_key)
         except Exception as exc:
             # The tokens were spent even though the render failed: keep them on the
             # exception so agent_node still records the usage (and cost) of this attempt.
             exc.usage = usage  # type: ignore[attr-defined]
             raise
-    return {"artifact_minio_key": key, USAGE: usage}
+    return {"artifact_minio_key": key, "variant_keys": keys, USAGE: usage}
+
+
+def _visual_check(job: Path, size: tuple[int, int], times: list[float] | None) -> None:
+    if not get_settings().visual_qa:
+        return
+    problems = visual_qa.audit_page(job, size, times)
+    if problems:
+        raise RenderError(
+            "Visual QA: " + "; ".join(problems) + ". Use shorter text so everything fits."
+        )
+
+
+def _blank_check(media: Path, times: list[float] | None) -> None:
+    if get_settings().visual_qa and (problems := visual_qa.blank_problems(media, times)):
+        raise RenderError("Visual QA: " + "; ".join(problems))
+
+
+def _render_alternate(page: str, job: Path, out: Path, size: tuple[int, int],
+                      render: Callable[[Path, Path], Path]) -> Path | None:  # fmt: skip
+    """An optional extra layout: dropped (never retried) if it fails QA or rendering."""
+    try:
+        (job / "index.html").write_text(page, encoding="utf-8")
+        _visual_check(job, size, None)
+        result = render(job, out)
+        _blank_check(result, None)
+        return result
+    except Exception as exc:
+        log.info("variant_dropped", reason=str(exc)[:300])
+        return None
 
 
 def _photo_line(photo: PreparedPhoto | None) -> str:
@@ -340,8 +400,10 @@ def reel_agent(state: CampaignState) -> dict:
     seconds = settings.reel_seconds
     if settings.visual_mode == "freeform":
         prompt, model, build = "reel", ReelSceneOut, build_freeform_reel
+        times = [round(seconds * f, 2) for f in (0.25, 0.55, 0.9)]
     else:
         prompt, model, build = "reel_layout", ReelLayoutOut, build_template_reel
+        times = templates.Beats.for_length(seconds).audit_times()
     return _llm_media(
         state,
         prompt_name=prompt,
@@ -352,6 +414,7 @@ def reel_agent(state: CampaignState) -> dict:
         content_type="video/mp4",
         needs_gsap=True,
         finish=functools.partial(with_music, brand=state["brand_catalog"], seconds=seconds),
+        audit_times=times,
         extra_variables={
             "seconds": seconds,
             "layouts": templates.layout_menu(templates.REEL_LAYOUTS),
@@ -365,10 +428,12 @@ def static_post_agent(state: CampaignState) -> dict:
     if settings.mock_mode:
         simulate_llm_latency()
         return _mock_media(state, "png", "image/png", render_mock_post)
+    alternates = None
     if settings.visual_mode == "freeform":
         prompt, model, build = "static_post", PostDesignOut, build_freeform_post
     else:
         prompt, model, build = "post_layout", PostLayoutOut, build_template_post
+        alternates = alternate_posts
     return _llm_media(
         state,
         prompt_name=prompt,
@@ -377,6 +442,7 @@ def static_post_agent(state: CampaignState) -> dict:
         render=html_media.render_post,
         ext="png",
         content_type="image/png",
+        alternates=alternates,
         extra_variables={"layouts": templates.layout_menu(templates.POST_LAYOUTS)},
     )
 

@@ -89,6 +89,19 @@ export function ProofCard({ campaign: c, shop, onChange, onRetry, onError }: Pro
           hashtags={editing ? parsedTags : c.hashtags} />
         {STAMPED.has(c.status) && <span className={`stamp ${c.status}`}>{c.status}</span>}
       </div>
+      {reviewable && c.variant_keys.length > 1 && (
+        <div className="variants" role="radiogroup" aria-label="Layout options">
+          {c.variant_keys.map((key, i) => (
+            <button key={key} type="button" role="radio" disabled={busy}
+              aria-checked={key === c.minio_output_key} aria-label={`Layout ${i + 1}`}
+              className={`variant${key === c.minio_output_key ? " chosen" : ""}`}
+              onClick={() => key !== c.minio_output_key &&
+                run(() => api.selectVariant(c.id, key))}>
+              <img src={c.variant_urls[i]} alt="" loading="lazy" />
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="proof-body">
         <div className="slug">

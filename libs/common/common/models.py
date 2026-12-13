@@ -146,6 +146,10 @@ class Campaign(TimestampMixin, Base):
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
     minio_output_key: Mapped[str | None] = mapped_column(String(255))  # None for TWEET
+    # Every rendered option (posts: alternative layouts); minio_output_key is the chosen one.
+    variant_keys: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     qa_feedback: Mapped[str | None] = mapped_column(Text)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     error_message: Mapped[str | None] = mapped_column(Text)

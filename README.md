@@ -83,6 +83,16 @@ synthesised by `music.py` (upbeat, chill, festive or elegant, picked by the mode
 it off): original audio, so there is nothing to license, with risers and hits timed to the
 Reel's scene changes, loudness-normalised to -15 LUFS when FFmpeg muxes it in. Settings:
 `PHOTO_CUTOUT`, `CUTOUT_MODEL_PATH`, `REEL_MUSIC`.
+
+**Visual QA and layout options.** Before rendering, `visual_qa.py` loads the page in headless
+Chrome with an audit script (for a Reel, at the middle of each act) and rejects visible text
+that runs off the canvas, overlaps other text, is too small for a phone, or has too little
+contrast. The problems go back to the LLM as QA feedback, like a lint error, before any render
+time is spent; rendered media is also checked for blank frames. Template-mode posts are then
+rendered in `POST_VARIANTS` layouts (default 3, same text, no extra LLM call); the dashboard
+shows them as thumbnails under the proof and `POST /api/v1/campaigns/{id}/variant` makes the
+chosen one the campaign's media. Reels stay single (one render takes about a minute). The
+eval rubric adds `media_not_blank` in real mode. Settings: `VISUAL_QA`, `POST_VARIANTS`.
 To look at every layout without an LLM, DB or MinIO (writes to `renders/templates/`):
 
 ```bash

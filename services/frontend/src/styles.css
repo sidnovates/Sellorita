@@ -860,6 +860,41 @@ textarea {
   line-height: 1.1;
 }
 
+/* Layout options under a post proof */
+.variants {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px 0;
+}
+
+.variant {
+  flex: 1;
+  max-width: 72px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: var(--r-sm);
+  background: none;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.variant img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: calc(var(--r-sm) - 2px);
+}
+
+.variant:hover,
+.variant.chosen {
+  opacity: 1;
+}
+
+.variant.chosen {
+  border-color: var(--ink, #111);
+}
+
 /* Product shelf */
 .shelf {
   display: grid;

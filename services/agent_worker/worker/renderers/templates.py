@@ -614,6 +614,26 @@ POST_LAYOUTS: dict[str, Layout] = {
 }  # fmt: skip
 
 
+NEXT_SCHEME: dict[str, Variant] = {"brand": "light", "light": "dark", "dark": "brand"}
+
+
+def alternate_layouts(chosen: str, scheme: Variant, copy: PostCopy, brand: Brand,
+                      count: int) -> list[tuple[str, Variant]]:  # fmt: skip
+    """Other layouts that suit this post, best first: the reviewer's alternatives. The
+    first keeps the model's colour scheme, the next ones try another scheme."""
+    if brand.cutout:
+        order = ["showcase", "offer_burst", "split", "photo_hero", "poster", "polaroid", "frame"]
+    elif brand.photo:
+        order = ["photo_hero", "split", "polaroid", "frame", "poster", "offer_burst", "showcase"]
+    else:
+        order = ["poster", "split", "offer_burst", "frame", "showcase", "polaroid", "photo_hero"]
+    if not (copy.badge or copy.emphasis).strip():
+        order.remove("offer_burst")
+    picks = [layout for layout in order if layout != chosen][:count]
+    schemes = [scheme] + [NEXT_SCHEME[scheme], NEXT_SCHEME[NEXT_SCHEME[scheme]]]
+    return [(layout, schemes[i % len(schemes)]) for i, layout in enumerate(picks)]
+
+
 def build_post(layout: str, variant: Variant, copy: PostCopy, brand: Brand) -> str:
     if layout == "offer_burst" and not (copy.badge or copy.emphasis).strip():
         layout = "poster"  # nothing to put in the burst
@@ -641,6 +661,12 @@ class Beats:
         t2 = round(seconds - end_card, 2)
         t1 = round(min(max(1.2, t2 * 0.45), t2 - 1.0), 2)
         return cls(float(seconds), t1, t2)
+
+    def audit_times(self) -> list[float]:
+        """One moment per act, once its entrance animations have settled."""
+        hook = max(self.t1 - 0.6, self.t1 * 0.6)
+        return [round(hook, 2), round((self.t1 + self.t2) / 2 + 0.3, 2),
+                round((self.t2 + self.seconds) / 2 + 0.2, 2)]  # fmt: skip
 
     def js(self, script: str) -> str:
         pulses = max(1, int((self.seconds - self.t2 - 1.4) / 0.5))
