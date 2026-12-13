@@ -218,19 +218,17 @@ Vault, Elasticsearch/Kibana and Jenkins side by side.
 ### Load test (KEDA + Kibana demo)
 
 ```bash
-kubectl get hpa,deploy -n sellorita -w            # second terminal: watch agent-worker 1 -> 3
-python scripts/load_test.py --count 15            # on the VM; http://localhost by default
-python scripts/load_test.py --skip-k8s --base-url http://localhost:8000   # docker compose (mock)
+watch -n 2 kubectl get hpa,deploy,pods -n sellorita   # second terminal: watch agent-worker 1 -> 3
+python scripts/load_test.py --count 15               # on the VM; http://localhost by default
+python scripts/load_test.py --base-url http://localhost:8000   # docker compose (already mock)
 ```
 
-Runs entirely in **mock mode**, so it never touches the rate-limited free LLM. On the cluster it
-first runs `kubectl set env deployment/agent-worker MOCK_MODE=true MOCK_LLM_LATENCY_SECONDS=15`
-(each would-be LLM call sleeps 15 s, so a campaign takes ~30 s and the queue builds up for KEDA),
-and when it finishes, fails or is interrupted it removes those overrides again, so the workers go
-back to the ConfigMap's real-LLM settings. Both switches roll the workers. If the restore ever
-fails, the script prints the `kubectl set env ... MOCK_MODE- MOCK_LLM_LATENCY_SECONDS-` command.
+`scripts/load_test.py` does not change worker mode on its own — `MOCK_MODE` is controlled in
+one place (`k8s/configmap.yaml` on K3s, or `.env` locally). Before running a concurrent burst on
+the cluster, set `MOCK_MODE: "true"` and `MOCK_LLM_LATENCY_SECONDS: "15"` in
+`k8s/configmap.yaml`, apply and restart `agent-worker` so it does not hit OpenRouter's free-tier
+rate limits, then set them back to `"false"` / `"0"` afterwards.
 
 It creates a shop with a product photo, sends 15 concurrent `POST /api/v1/campaigns/generate`
 (round-robin TWEET/STATIC_POST/REEL), prints accept latency, then polls until every campaign
-leaves QUEUED/PROCESSING. Exit 0 only if all reached `PENDING_REVIEW`. `--mock-latency` changes
-the simulated LLM time.
+leaves QUEUED/PROCESSING. Exit 0 only if all reached `PENDING_REVIEW`.
