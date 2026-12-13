@@ -30,4 +30,5 @@ resources:
   - deployments/frontend.yaml
   - autoscaling/api-hpa.yaml
   - autoscaling/worker-keda-scaledobject.yaml
+  - networkpolicy.yaml
   - ingress.yaml
