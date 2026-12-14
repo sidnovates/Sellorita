@@ -1,5 +1,5 @@
 # Restrict API Gateway traffic:
-# - Ingress: only ingress-nginx controller on TCP 8000
+# - Ingress: ingress-nginx controller (and frontend nginx fallback) on TCP 8000
 # - Egress: only CoreDNS (53), Postgres (5432), Redis (6379), MinIO (9000),
 #   and host HashiCorp Vault (8200) for vault-agent-init (no internet/ELK/Jenkins)
 apiVersion: networking.k8s.io/v1
@@ -25,6 +25,9 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/component: controller
+        - podSelector:
+            matchLabels:
+              app: frontend
       ports:
         - protocol: TCP
           port: 8000
