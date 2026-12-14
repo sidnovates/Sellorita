@@ -91,6 +91,8 @@ def run_campaign_pipeline(self, campaign_id: str) -> str:
             return campaign.status.value
         campaign.status = CampaignStatus.PROCESSING
         shop_id, fmt = str(campaign.shop_id), campaign.format
+        requested = str(campaign.product_id) if campaign.product_id else None
+        note = campaign.owner_note
 
     bind_context(shop_id=shop_id)
     redelivered = bool((self.request.delivery_info or {}).get("redelivered"))
@@ -102,6 +104,8 @@ def run_campaign_pipeline(self, campaign_id: str) -> str:
         "campaign_id": campaign_id,
         "shop_id": shop_id,
         "target_format": fmt,
+        "requested_product_id": requested,
+        "owner_note": note,
         "retry_count": 0,
         "llm_usage": [],
     }
@@ -148,6 +152,9 @@ def _persist(campaign_id: str, final: CampaignState) -> CampaignStatus:
         campaign.caption = brief.get("caption")
         campaign.hashtags = brief.get("hashtags", [])
         campaign.minio_output_key = final.get("artifact_minio_key") if passed else None
+        key = campaign.minio_output_key
+        variants = final.get("variant_keys") or ([key] if key else [])
+        campaign.variant_keys = variants if passed else []
         campaign.qa_feedback = final.get("qa_feedback") or None
         campaign.retry_count = final.get("retry_count", 0)
         campaign.error_message = None if passed else final.get("error")
@@ -161,6 +168,8 @@ def _persist(campaign_id: str, final: CampaignState) -> CampaignStatus:
         }
         # Rotate products: the featured one goes to the back of the queue.
         featured = (final.get("brand_catalog") or {}).get("featured_product_id")
+        if featured:
+            campaign.product_id = uuid.UUID(featured)  # record what was featured
         if passed and featured:
             product = session.get(ProductOffer, uuid.UUID(featured))
             if product is not None:

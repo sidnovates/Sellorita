@@ -123,6 +123,24 @@ def test_create_shop_validates_input(client, bad):
     assert client.post("/api/v1/shops", json=SHOP | bad).status_code == 422
 
 
+def test_brand_presets_for_the_shop_form(client):
+    response = client.get("/api/v1/brand-presets")
+    assert response.status_code == 200 and "max-age" in response.headers["cache-control"]
+    body = response.json()
+    assert [p["id"] for p in body["font_pairings"]][0] == "friendly"
+    assert len(body["palettes"]) >= 8 and body["tones"] and body["categories"]
+
+
+def test_shop_keeps_its_font_pairing(client):
+    shop = create_shop(client, font_pairing="premium")
+    assert shop["font_pairing"] == "premium"
+    changed = client.patch(f"/api/v1/shops/{shop['id']}", json={"font_pairing": "custom"})
+    assert changed.json()["font_pairing"] == "custom"
+    assert create_shop(client)["font_pairing"] is None  # API default: pair fonts by tone
+    bad = client.post("/api/v1/shops", json=SHOP | {"font_pairing": "comic"})
+    assert bad.status_code == 422
+
+
 def test_unknown_shop_is_404(client):
     assert client.get(f"/api/v1/shops/{uuid.uuid4()}").status_code == 404
     assert upload(client, str(uuid.uuid4())).status_code == 404
@@ -144,6 +162,39 @@ def test_upload_asset_stores_object_and_returns_working_url(client, test_bucket)
     # And the product shows up on the shop.
     products = client.get(f"/api/v1/shops/{shop['id']}").json()["products"]
     assert [p["id"] for p in products] == [asset["id"]]
+
+
+def put_logo(client: TestClient, shop_id: str, data: bytes):
+    files = {"file": ("logo.bin", io.BytesIO(data), "image/png")}
+    return client.put(f"/api/v1/shops/{shop_id}/logo", files=files)
+
+
+JPEG_MAGIC = bytes.fromhex("ffd8ffe0") + b" not really a jpeg, but the magic bytes say so"
+
+
+def test_logo_upload_replace_and_delete(client, test_bucket):
+    shop = create_shop(client)
+    response = put_logo(client, shop["id"], PNG_1PX)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    png_key = f"shops/{shop['id']}/brand/logo.png"
+    assert body["logo_minio_key"] == png_key and httpx.get(body["logo_url"]).content == PNG_1PX
+    assert client.get(f"/api/v1/shops/{shop['id']}").json()["logo_url"]
+
+    # Replacing a PNG logo with a JPEG one leaves no orphaned logo.png behind.
+    body = put_logo(client, shop["id"], JPEG_MAGIC).json()
+    assert body["logo_minio_key"].endswith("logo.jpg") and test_bucket.head(png_key) is None
+
+    assert client.delete(f"/api/v1/shops/{shop['id']}/logo").status_code == 204
+    shop_now = client.get(f"/api/v1/shops/{shop['id']}").json()
+    assert shop_now["logo_minio_key"] is None and shop_now["logo_url"] is None
+    assert test_bucket.head(body["logo_minio_key"]) is None
+
+
+def test_logo_rejects_non_images(client):
+    shop = create_shop(client)
+    assert put_logo(client, shop["id"], b"<svg onload=alert(1)>").status_code == 415
+    assert put_logo(client, str(uuid.uuid4()), PNG_1PX).status_code == 404
 
 
 def test_upload_rejects_non_images_by_content_not_header(client):
@@ -177,6 +228,26 @@ def test_generate_campaign_queues_task_and_returns_202(client, dispatcher):
     campaign = client.get(f"/api/v1/campaigns/{body['campaign_id']}").json()
     assert campaign["status"] == "QUEUED" and campaign["trigger"] == "MANUAL"
     assert campaign["format"] == "REEL" and campaign["media_url"] is None
+
+
+def test_generate_keeps_the_owners_product_and_note(client, dispatcher):
+    shop = create_shop(client)
+    product = upload(client, shop["id"]).json()
+    url = "/api/v1/campaigns/generate"
+    body = {"shop_id": shop["id"], "format": "STATIC_POST", "product_id": product["id"],
+            "note": "  Mention we're open till midnight  "}  # fmt: skip
+    response = client.post(url, json=body)
+    assert response.status_code == 202
+    campaign = client.get(f"/api/v1/campaigns/{response.json()['campaign_id']}").json()
+    assert campaign["product_id"] == product["id"]
+    assert campaign["owner_note"] == "Mention we're open till midnight"
+
+    other = create_shop(client, name="Other")
+    assert client.post(url, json=body | {"shop_id": other["id"]}).status_code == 422
+    assert client.post(url, json=body | {"note": "x" * 301}).status_code == 422
+    empty = client.post(url, json=body | {"product_id": None, "note": "   "})
+    stored = client.get(f"/api/v1/campaigns/{empty.json()['campaign_id']}").json()
+    assert stored["product_id"] is None and stored["owner_note"] is None
 
 
 def test_generate_marks_campaign_failed_when_queue_is_down(client, dispatcher):
@@ -300,6 +371,23 @@ def test_only_drafts_are_editable(client):
     response = client.patch(f"/api/v1/campaigns/{approved}", json={"caption": "Changed"})
     assert response.status_code == 409
     assert "PENDING_REVIEW" in response.json()["detail"]
+
+
+def test_reviewer_picks_one_of_the_layouts(client):
+    shop = create_shop(client)["id"]
+    keys = [f"shops/{shop}/outputs/x.png", f"shops/{shop}/outputs/x-v2.png"]
+    draft = make_campaign(shop, CampaignStatus.PENDING_REVIEW, "STATIC_POST",
+                          minio_output_key=keys[0], variant_keys=keys)  # fmt: skip
+    body = client.get(f"/api/v1/campaigns/{draft}").json()
+    assert body["variant_keys"] == keys and len(body["variant_urls"]) == 2
+
+    url = f"/api/v1/campaigns/{draft}/variant"
+    picked = client.post(url, json={"key": keys[1]})
+    assert picked.status_code == 200 and picked.json()["minio_output_key"] == keys[1]
+    assert client.post(url, json={"key": "shops/other/outputs/y.png"}).status_code == 422
+
+    client.post(f"/api/v1/campaigns/{draft}/approve")
+    assert client.post(url, json={"key": keys[0]}).status_code == 409
 
 
 def test_approve_then_publish(client):

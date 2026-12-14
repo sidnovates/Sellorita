@@ -1,6 +1,10 @@
-"""Real media: LLM-authored HTML rendered to MP4 (HyperFrames) or PNG (headless Chrome).
+"""Real media: HTML rendered to MP4 (HyperFrames) or PNG (headless Chrome).
 
-The LLM never writes a whole HTML document. It writes three *fragments* (CSS, the
+The pages come from the designed layouts in templates.py (VISUAL_MODE=template, the
+default) or, in VISUAL_MODE=freeform, from LLM-written fragments wrapped by the
+builders below; both render through render_post/render_reel here.
+
+In freeform mode the LLM never writes a whole HTML document. It writes three *fragments* (CSS, the
 scene markup, and GSAP tweens) that are dropped into a fixed template. The template owns
 everything the renderer depends on: the canvas size, the HyperFrames composition root,
 loading GSAP, creating and registering the paused timeline. The model can't get those
@@ -43,14 +47,21 @@ from pathlib import Path
 from common.logger import get_logger
 from common.settings import get_settings
 from common.storage import get_storage
+from worker.renderers import fonts
 from worker.renderers.mock_media import RenderError, probe
+from worker.renderers.photo import (
+    PreparedLogo,
+    PreparedPhoto,
+    prepare_logo,
+    prepare_product_photo,
+)
 
 log = get_logger(__name__)
 
 REEL_SIZE = (1080, 1920)
 POST_SIZE = (1080, 1080)
 COMPOSITION_ID = "reel"
-FALLBACK_FONTS = '"Liberation Sans", "Noto Sans", sans-serif'  # installed in the image
+FALLBACK_FONTS = "sans-serif"  # generic only: see FALLBACKS in fonts.py
 
 # --- 1. Checking LLM fragments ------------------------------------------------------------
 
@@ -86,10 +97,11 @@ def unsafe_fragment_problems(*, css: str = "", body: str = "", js: str = "") -> 
 
 
 def _font_stack(font: str) -> str:
-    # The shop's font name comes from user input and lands inside CSS: keep it to
-    # characters a font name needs, so it cannot close the declaration.
-    name = re.sub(r"[^A-Za-z0-9 \-]", "", font).strip()
-    return f'"{name}", {FALLBACK_FONTS}' if name else FALLBACK_FONTS
+    """Only a bundled family (staged with @font-face) may be named: HyperFrames' lint
+    fails a Reel for any other named family, and the shop's font name is user input
+    that must not reach the CSS anyway."""
+    family = fonts.bundled(font)
+    return fonts.stack(family) if family else FALLBACK_FONTS
 
 
 def _base_css(width: int, height: int, primary: str, secondary: str, font: str) -> str:
@@ -101,6 +113,54 @@ def _base_css(width: int, height: int, primary: str, secondary: str, font: str) 
                   background: var(--brand-primary); font-family: var(--brand-font); }}
     #stage {{ position: relative; width: {width}px; height: {height}px; overflow: hidden; }}
     """
+
+
+# Named animation presets for freeform Reels. A small model writes `enter("#hook", "pop",
+# 0.2)` far more reliably than a correct GSAP vars object with eases and positions, and
+# every preset is a tuned motion (prompts/reel/v2.md lists them).
+PRESETS_JS = r"""
+const FX = {
+  fade: { opacity: 0 },
+  rise: { opacity: 0, y: 140 },
+  drop: { opacity: 0, y: -140 },
+  pop: { opacity: 0, scale: 0.4, ease: "back.out(2)" },
+  zoom: { opacity: 0, scale: 1.5 },
+  spin: { opacity: 0, scale: 0.3, rotation: -160, ease: "back.out(1.7)" },
+  "slide-left": { x: -1200, ease: "power4.out" },
+  "slide-right": { x: 1200, ease: "power4.out" },
+  wipe: { clipPath: "inset(0% 100% 0% 0%)", ease: "power3.inOut" },
+};
+function enter(sel, kind, at, duration) {
+  tl.from(sel, Object.assign({ duration: duration || 0.7, ease: "power3.out" },
+    FX[kind] || FX.fade), at);
+}
+function exit(sel, kind, at, duration) {
+  var v = Object.assign({ duration: duration || 0.45 }, FX[kind] || FX.fade, { ease: "power2.in" });
+  if (kind === "wipe") v.clipPath = "inset(0% 0% 0% 100%)";
+  tl.to(sel, v, at);
+}
+function words(sel, at, stagger) {
+  document.querySelectorAll(sel).forEach(function (el) {
+    el.innerHTML = el.textContent.trim().split(/\s+/).map(function (w) {
+      return '<span style="display:inline-block">' + w.replace(/</g, "&lt;") + "</span>";
+    }).join(" ");
+  });
+  tl.from(sel + " > span", { y: 90, opacity: 0, duration: 0.5, ease: "back.out(1.7)",
+    stagger: stagger || 0.1 }, at);
+}
+function pulse(sel, at, times) {
+  tl.to(sel, { scale: 1.07, duration: 0.25, yoyo: true, repeat: (times || 2) * 2 - 1,
+    ease: "sine.inOut" }, at);
+}
+function kenburns(sel, from, to) {
+  tl.fromTo(sel, { scale: 1 }, { scale: 1.15, x: -30, duration: to - from, ease: "none" }, from);
+}
+function float(sel, from, to) {
+  tl.fromTo(sel, { y: 20 }, { y: -20, duration: (to - from) / 2, yoyo: true, repeat: 1,
+    ease: "sine.inOut" }, from);
+}
+"""
+PRESET_CALL = re.compile(r"\b(?:tl\.|enter\(|exit\(|words\(|pulse\(|kenburns\(|float\()")
 
 
 # --- 2. The templates ------------------------------------------------------------------------
@@ -128,7 +188,7 @@ def _csp_meta(*, allow_scripts: bool) -> str:
 
 def build_reel_html(
     *, css: str, body: str, timeline_js: str, primary: str, secondary: str, font: str,
-    seconds: int,
+    seconds: int, font_css: str = "",
 ) -> str:  # fmt: skip
     width, height = REEL_SIZE
     return f"""<!doctype html>
@@ -149,6 +209,7 @@ def build_reel_html(
 <script src="gsap.min.js"></script>
 <script>
 const tl = gsap.timeline({{ paused: true }});
+{PRESETS_JS}
 {timeline_js}
 window.__timelines = window.__timelines || {{}};
 window.__timelines[{json.dumps(COMPOSITION_ID)}] = tl;
@@ -158,7 +219,9 @@ window.__timelines[{json.dumps(COMPOSITION_ID)}] = tl;
 """
 
 
-def build_post_html(*, css: str, body: str, primary: str, secondary: str, font: str) -> str:
+def build_post_html(
+    *, css: str, body: str, primary: str, secondary: str, font: str, font_css: str = ""
+) -> str:
     width, height = POST_SIZE
     return f"""<!doctype html>
 <html>
@@ -181,14 +244,28 @@ def build_post_html(*, css: str, body: str, primary: str, secondary: str, font: 
 # --- 3. Preparing the job folder -----------------------------------------------------------
 
 
-def stage_product_image(job_dir: Path, asset_keys: list[str]) -> str | None:
-    """Download the featured product photo next to index.html; returns its file name."""
+def stage_product_image(job_dir: Path, asset_keys: list[str]) -> PreparedPhoto | None:
+    """Download the featured product photo and prepare it next to index.html (oriented,
+    resized, graded, plus a cutout when one looks clean; see photo.py)."""
     if not asset_keys:
         return None
     suffix = Path(asset_keys[0]).suffix.lower() or ".jpg"
-    name = f"product{suffix}"
-    get_storage().download_file(asset_keys[0], job_dir / name)
-    return name
+    original = job_dir.parent / f"original{suffix}"  # outside the composition folder
+    get_storage().download_file(asset_keys[0], original)
+    return prepare_product_photo(original, job_dir)
+
+
+def stage_logo(job_dir: Path, logo_key: str | None) -> PreparedLogo | None:
+    """Download the shop's logo and prepare logo.png next to index.html."""
+    if not logo_key:
+        return None
+    original = job_dir.parent / f"logo-original{Path(logo_key).suffix.lower()}"
+    try:
+        get_storage().download_file(logo_key, original)
+    except Exception as exc:  # a missing logo must not fail the campaign
+        log.warning("logo_missing", key=logo_key, error=str(exc))
+        return None
+    return prepare_logo(original, job_dir)
 
 
 def stage_gsap(job_dir: Path) -> None:

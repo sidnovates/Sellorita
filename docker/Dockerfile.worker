@@ -13,12 +13,21 @@ COPY services/agent_worker/requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
     python3 -c "import tomllib, subprocess, sys; d = tomllib.load(open('/opt/libs/common/pyproject.toml', 'rb'))['project']['dependencies']; subprocess.check_call([sys.executable, '-m', 'pip', 'install', 'setuptools>=69', *d, '-r', 'requirements.txt'])"
 
-# 2. Install local shared library & copy worker code
+# 2. Product cutout model (U^2-Net "silueta", ~43 MB, from the rembg releases), verified by
+#    checksum. Baked in because pods have no internet egress at render time.
+ARG CUTOUT_MODEL_URL=https://github.com/danielgatis/rembg/releases/download/v0.0.0/silueta.onnx
+ARG CUTOUT_MODEL_SHA256=75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb
+RUN mkdir -p /opt/models && python3 -c "import hashlib, sys, urllib.request; \
+data = urllib.request.urlopen(sys.argv[1], timeout=120).read(); \
+assert hashlib.sha256(data).hexdigest() == sys.argv[2], 'cutout model checksum mismatch'; \
+open('/opt/models/silueta.onnx', 'wb').write(data)" "$CUTOUT_MODEL_URL" "$CUTOUT_MODEL_SHA256"
+
+# 3. Install local shared library & copy worker code
 COPY libs/common /opt/libs/common
 RUN pip install --no-deps --no-build-isolation /opt/libs/common
 COPY services/agent_worker/worker ./worker
 
-# 3. Non-root user setup (UID 10001)
+# 4. Non-root user setup (UID 10001)
 RUN useradd --create-home --uid 10001 worker && chown -R worker:worker /app
 USER worker
 ENV HOME=/home/worker

@@ -93,7 +93,23 @@ class Settings(BaseSettings):
     hyperframes_binary: str = "hyperframes"
     chrome_binary: str = "chrome-headless-shell"  # STATIC_POST screenshots
     gsap_js_path: str = "/opt/vendor/gsap.min.js"
-    reel_seconds: int = 10
+    # "template": the LLM fills the slots of our designed layouts (polished even with a
+    # small model); "freeform": the LLM writes the HTML/CSS/GSAP itself.
+    visual_mode: Literal["template", "freeform"] = "template"
+    # Product cutouts (worker/renderers/photo.py): U^2-Net "silueta" ONNX model, baked
+    # into the worker image. A missing file just means no cutouts.
+    photo_cutout: bool = True
+    cutout_model_path: str = "/opt/models/silueta.onnx"
+    # Reels get a generated music bed (worker/renderers/music.py), muxed in by FFmpeg.
+    reel_music: bool = True
+    # Visual QA (worker/renderers/visual_qa.py): audit each page in Chrome before the
+    # render (text off-canvas, overlapping, too small, low contrast) and the output for
+    # blank frames; problems go back to the LLM like lint errors.
+    visual_qa: bool = True
+    # Template-mode posts: also render this many layouts in total (same text, no extra
+    # LLM call) so the reviewer can pick one. 1 = only the model's choice.
+    post_variants: int = Field(default=3, ge=1, le=4)
+    reel_seconds: int = Field(default=10, ge=5, le=60)
     reel_quality: Literal["draft", "standard", "high"] = "standard"
     render_timeout_seconds: int = 300
     # Whole-pipeline budget per campaign (Celery soft time limit; the hard limit is 60s

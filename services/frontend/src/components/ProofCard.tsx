@@ -30,6 +30,7 @@ export function ProofCard({ campaign: c, shop, onChange, onRetry, onError }: Pro
   const [rejectNote, setRejectNote] = useState("");
 
   const reviewable = c.status === "PENDING_REVIEW";
+  const featured = shop.products.find((p) => p.id === c.product_id);
   // What the preview shows is exactly what gets saved: letters, digits and _ only (the
   // API's ^#\w+$ rule), so "#7am!" becomes "#7am" instead of a 422 after clicking Save.
   const parsedTags = tags
@@ -89,6 +90,19 @@ export function ProofCard({ campaign: c, shop, onChange, onRetry, onError }: Pro
           hashtags={editing ? parsedTags : c.hashtags} />
         {STAMPED.has(c.status) && <span className={`stamp ${c.status}`}>{c.status}</span>}
       </div>
+      {reviewable && c.variant_keys.length > 1 && (
+        <div className="variants" role="radiogroup" aria-label="Layout options">
+          {c.variant_keys.map((key, i) => (
+            <button key={key} type="button" role="radio" disabled={busy}
+              aria-checked={key === c.minio_output_key} aria-label={`Layout ${i + 1}`}
+              className={`variant${key === c.minio_output_key ? " chosen" : ""}`}
+              onClick={() => key !== c.minio_output_key &&
+                run(() => api.selectVariant(c.id, key))}>
+              <img src={c.variant_urls[i]} alt="" loading="lazy" />
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="proof-body">
         <div className="slug">
@@ -104,6 +118,12 @@ export function ProofCard({ campaign: c, shop, onChange, onRetry, onError }: Pro
           <span className="dot" />
           <time dateTime={c.created_at}>{timeAgo(c.created_at)}</time>
         </div>
+        {(featured || c.owner_note) && (
+          <div className="brief-line">
+            {featured && <span>Featuring <strong>{featured.title}</strong></span>}
+            {c.owner_note && <span className="asked">You asked: “{c.owner_note}”</span>}
+          </div>
+        )}
 
         {c.format !== "TWEET" && c.caption !== null && !editing && (
           reviewable ? (

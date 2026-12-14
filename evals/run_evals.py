@@ -152,7 +152,22 @@ def rubric(case: dict[str, Any], campaign: Campaign) -> dict[str, bool]:
     if campaign.format != CampaignFormat.TWEET:
         key = campaign.minio_output_key
         checks["media_present"] = bool(key) and get_storage().head(key) is not None
+        if checks["media_present"] and not get_settings().mock_mode:
+            # Mock media is a flat colour on purpose, so this only means something for
+            # real renders (the pipeline's own audit already retried anything broken).
+            checks["media_not_blank"] = _not_blank(key)
     return checks
+
+
+def _not_blank(key: str) -> bool:
+    import tempfile
+
+    from worker.renderers import visual_qa
+
+    with tempfile.TemporaryDirectory() as tmp:
+        media = Path(tmp) / Path(key).name
+        get_storage().download_file(key, media)
+        return not visual_qa.blank_problems(media, [1.5, 5.0])
 
 
 def run_case(case: dict[str, Any], keep: bool) -> CaseResult:

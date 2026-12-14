@@ -53,13 +53,53 @@ append `:free` for OpenRouter's rate-limited free endpoint).
 | NewsTrend | Open-Meteo weather (no key) + NewsAPI headlines (`NEWS_API_KEY`, optional); the LLM picks one safe local hook or none |
 | CreativeDirector | LLM writes the brief (hook, script, caption, hashtags, CTA, theme) |
 | CopyTweet | LLM adapts the brief to <= 280 characters including hashtags |
-| StaticPost | LLM writes HTML/CSS fragments; headless Chrome screenshots them to a 1080x1080 PNG |
-| ReelProduction | LLM writes HTML/CSS + GSAP tweens; HyperFrames lints and renders a 1080x1920 MP4 (`REEL_SECONDS`) |
+| StaticPost | LLM picks one of 6 designed layouts + a colour scheme and writes its text; headless Chrome screenshots it to a 1080x1080 PNG |
+| ReelProduction | LLM picks one of 4 animated layouts + a colour scheme and writes its text; HyperFrames lints and renders a 1080x1920 MP4 (`REEL_SECONDS`, 5-60) |
 
 STATIC_POST and REEL need `chrome-headless-shell`, `hyperframes` and GSAP (`GSAP_JS_PATH`), which the
 worker image provides; on Windows, run that image or keep `MOCK_MODE=true` for those formats. LLM
 HTML is checked before rendering (no URLs, network APIs or extra `<script>` tags) and gets the
 product photo as a local file, so pages never need the network.
+
+**Visual design (`VISUAL_MODE`).** By default (`template`) the model only fills slots (layout,
+scheme, headline, emphasised words, subline, badge, CTA) of hand-made layouts in
+`worker/renderers/templates.py`, which is what makes a small free model look good. The code owns the
+rest: `palette.py` derives contrast-checked colour schemes (WCAG AA) from the shop's two colours, and
+`fonts.py` pairs fonts by tone from 11 bundled Google Fonts (`worker/assets/fonts/`, OFL, vendored by
+`scripts/vendor_fonts.py`), so renders never fall back to Arial and never need the network.
+`VISUAL_MODE=freeform` brings back the original path where the model writes the HTML/CSS/GSAP itself.
+In freeform Reels the model animates with named presets (`enter("#hook", "pop", 0.2)`, `words`,
+`pulse`, `kenburns`, `float`; prompt `reel/v2`), which small models get right far more often
+than raw GSAP.
+
+**Photos, logos and music.** Before a layout uses the featured product photo, `photo.py` applies
+its EXIF rotation, downsizes it to 1600 px, grades it gently, cuts the product out with the
+U²-Net "silueta" ONNX model (baked into the worker image, about a second on CPU) when the mask
+looks clean, and finds the product's centre so circle and panel crops keep it in frame. Layouts
+float cutouts on the brand colours (`showcase`, `offer_burst`, `poster`, and the `kinetic` and
+`spotlight` Reels). A shop logo (`PUT /api/v1/shops/{id}/logo`, or the Shop page) is trimmed and
+shown on a chip next to the shop name and on every Reel end card. Every Reel gets a music bed
+synthesised by `music.py` (upbeat, chill, festive or elegant, picked by the model; `none` turns
+it off): original audio, so there is nothing to license, with risers and hits timed to the
+Reel's scene changes, loudness-normalised to -15 LUFS when FFmpeg muxes it in. Settings:
+`PHOTO_CUTOUT`, `CUTOUT_MODEL_PATH`, `REEL_MUSIC`.
+
+**Visual QA and layout options.** Before rendering, `visual_qa.py` loads the page in headless
+Chrome with an audit script (for a Reel, at the middle of each act) and rejects visible text
+that runs off the canvas, overlaps other text, is too small for a phone, or has too little
+contrast. The problems go back to the LLM as QA feedback, like a lint error, before any render
+time is spent; rendered media is also checked for blank frames. Template-mode posts are then
+rendered in `POST_VARIANTS` layouts (default 3, same text, no extra LLM call); the dashboard
+shows them as thumbnails under the proof and `POST /api/v1/campaigns/{id}/variant` makes the
+chosen one the campaign's media. Reels stay single (one render takes about a minute). The
+eval rubric adds `media_not_blank` in real mode. Settings: `VISUAL_QA`, `POST_VARIANTS`.
+To look at every layout without an LLM, DB or MinIO (writes to `renders/templates/`):
+
+```bash
+python scripts/render_templates.py --photo path/to/product.jpg            # 6 posts x 3 schemes
+python scripts/render_templates.py --reels --layouts kinetic --schemes dark --tone premium
+python scripts/render_templates.py --reels --layouts spotlight --logo logo.png --music festive
+```
 
 Prompts live in `services/agent_worker/worker/prompts/{agent}/v{N}.md`. Agents use the newest
 version; pin one with `PROMPT_VERSIONS='{"copy_tweet": "v1"}'`. Each campaign's
@@ -82,8 +122,15 @@ npm run dev          # http://localhost:5173, proxies /api to http://localhost:8
 npm run build        # typecheck + production build into dist/
 ```
 
-* **Shop** page: create/edit the shop (colours, font, tone, schedule) and upload product photos.
-* **Proofs** page: start a Reel/Post/Tweet, watch it move through *In the works* (polled every
+* **Shop** page: create/edit the shop and upload a logo and product photos. It guides the owner:
+  quick-pick chips for the category and tone, recommended colour palettes (ones suited to the
+  category first, all contrast-checked), font styles previewed in the real bundled fonts, a
+  warning when the two colours are too close, and a live sketch of a post. Palettes, font
+  pairings and tones come from `libs/common/common/brand_presets.py` via
+  `GET /api/v1/brand-presets`, the same data the worker renders with.
+* **Proofs** page: start a Reel/Post/Tweet (pick which product to feature, or take the next one
+  in rotation, and optionally say what you want: "mention we're open till midnight"; the
+  creative director builds the brief around it, prompt `creative_director/v2`), watch it move through *In the works* (polled every
   3 s while anything is in flight), then edit the caption inline and **Approve & publish** or
   **Reject** with a note. Approved drafts get a PUBLISHED stamp; publishing is simulated
   (status + `published_at`), no social network is called.

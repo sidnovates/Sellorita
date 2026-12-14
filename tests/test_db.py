@@ -26,8 +26,9 @@ from common.schemas import CampaignFormat, CampaignStatus, CampaignTrigger, Sche
 def test_metadata_has_design_tables_with_named_constraints():
     assert set(Base.metadata.tables) == {"shops", "products_offers", "campaigns"}
     campaigns = Base.metadata.tables["campaigns"]
-    fk = next(iter(campaigns.foreign_keys))
-    assert fk.ondelete == "CASCADE"
+    fks = {fk.parent.name: fk.ondelete for fk in campaigns.foreign_keys}
+    # A shop's campaigns go with it; a deleted product only unlinks the campaigns.
+    assert fks == {"shop_id": "CASCADE", "product_id": "SET NULL"}
     assert campaigns.c.status.nullable is False
     assert campaigns.c.minio_output_key.nullable is True
 

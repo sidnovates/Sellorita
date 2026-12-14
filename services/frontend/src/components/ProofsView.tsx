@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, type Campaign, type CampaignFormat, IN_FLIGHT, type Shop } from "../api";
+import { DraftComposer } from "./DraftComposer";
 import { ProofCard } from "./ProofCard";
 
 type Tab = "review" | "working" | "done" | "attention";
@@ -98,10 +99,14 @@ export function ProofsView({ shop, onError, onInfo }: Props) {
   const matches = TABS.find((t) => t.id === tab)!.matches;
   const visible = campaigns?.filter((c) => matches(c) || lingering.has(c.id)) ?? [];
 
-  async function generate(format: CampaignFormat) {
+  const [composing, setComposing] = useState<CampaignFormat | null>(null);
+
+  async function generate(format: CampaignFormat,
+    opts: { productId?: string | null; note?: string | null } = {}) {
     setGenerating(format);
     try {
-      await api.generate(shop.id, format);
+      await api.generate(shop.id, format, opts);
+      setComposing(null);
       setTab("working");
       onInfo("Drafting… it appears under To review when ready");
       await refresh();
@@ -146,13 +151,17 @@ export function ProofsView({ shop, onError, onInfo }: Props) {
           <span className="new-draft-label">New draft</span>
           {FORMATS.map((f) => (
             <button key={f.value} className="btn btn-quiet" disabled={generating !== null}
-              onClick={() => generate(f.value)}>
+              onClick={() => setComposing(f.value)}>
               <span className={`format-glyph ${f.value}`} aria-hidden />
               {generating === f.value ? "Queuing…" : f.label}
             </button>
           ))}
         </div>
       </section>
+
+      <DraftComposer format={composing} products={shop.products} busy={generating !== null}
+        onClose={() => setComposing(null)}
+        onSubmit={({ productId, note }) => composing && generate(composing, { productId, note })} />
 
       <div className="tabs" role="tablist">
         {TABS.map((t) => (
@@ -177,7 +186,8 @@ export function ProofsView({ shop, onError, onInfo }: Props) {
         <div className="proofs">
           {visible.map((c) => (
             <ProofCard key={c.id} campaign={c} shop={shop} onChange={replace}
-              onRetry={() => generate(c.format)} onError={onError} />
+              onRetry={() => generate(c.format, { productId: c.product_id, note: c.owner_note })}
+              onError={onError} />
           ))}
         </div>
       )}

@@ -36,5 +36,7 @@ Plans/README.md
 celerybeat-schedule*
 evals/reports/
 
+# Local copy of the cutout model (the worker image downloads its own)
+tools/models/
 #Bug report
 QA_SECURITY_REPORT.md

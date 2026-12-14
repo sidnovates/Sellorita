@@ -58,4 +58,5 @@ install_request_logging(app)
 
 app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(shops.router, prefix=API_PREFIX)
+app.include_router(presets.router, prefix=API_PREFIX)
 app.include_router(campaigns.router, prefix=API_PREFIX)

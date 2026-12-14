@@ -84,6 +84,9 @@ class Shop(TimestampMixin, Base):
     brand_secondary_color: Mapped[str] = mapped_column(String(7))
     brand_font: Mapped[str] = mapped_column(String(60))
     tone: Mapped[str] = mapped_column(String(60))  # "friendly", "premium", ...
+    # A preset from common/brand_presets.py ("friendly", ..., "custom"). None: shops made
+    # before presets existed; the worker then pairs fonts from brand_font + tone.
+    font_pairing: Mapped[str | None] = mapped_column(String(30))
     logo_minio_key: Mapped[str | None] = mapped_column(String(255))
     schedule_frequency: Mapped[ScheduleFrequency] = mapped_column(
         _str_enum(ScheduleFrequency, "schedule_frequency")
@@ -146,6 +149,17 @@ class Campaign(TimestampMixin, Base):
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
     minio_output_key: Mapped[str | None] = mapped_column(String(255))  # None for TWEET
+    # The product this campaign features: the one the owner picked when drafting, or
+    # (filled in by the pipeline) the one the rotation chose. SET NULL if it is deleted.
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("products_offers.id", ondelete="SET NULL")
+    )
+    # What the owner asked for in this draft ("mention we're open till midnight").
+    owner_note: Mapped[str | None] = mapped_column(Text)
+    # Every rendered option (posts: alternative layouts); minio_output_key is the chosen one.
+    variant_keys: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     qa_feedback: Mapped[str | None] = mapped_column(Text)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     error_message: Mapped[str | None] = mapped_column(Text)

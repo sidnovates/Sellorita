@@ -78,6 +78,8 @@ def mock_brief(state: CampaignState) -> dict:
     if news.get("safe_to_use") and news.get("local_hook"):
         hook += f" Plus {news['local_hook']}."
     cta = f"Visit {brand['name']} today"
+    if note := (state.get("owner_note") or "").strip():
+        hook = note  # mock mode has no model to interpret it: show it verbatim
     caption = f"{hook} Celebrate with {offer} at {brand['name']}, {brand.get('city', '')}. {cta}!"
     if state.get("qa_feedback"):
         caption = f"[Revised] {caption}"
@@ -90,6 +92,17 @@ def mock_brief(state: CampaignState) -> dict:
         "cta": cta,
         "theme": f"{festival} x {brand.get('tone', 'friendly')}",
     }
+
+
+# Storage paths and render settings: meaningless (or misleading) to the model.
+_NOT_FOR_LLM = {"asset_keys", "logo_key", "font_pairing", "featured_product_id"}
+
+
+def owner_note_line(state: CampaignState) -> str:
+    note = (state.get("owner_note") or "").strip()
+    if not note:
+        return "Owner's request for this draft: none."
+    return f"Owner's request for this draft (follow it unless it breaks a rule above):\n{note}"
 
 
 def as_json(value: object) -> str:
@@ -106,10 +119,11 @@ def llm_brief(state: CampaignState) -> tuple[CreativeBrief, dict]:
             "target_format": state["target_format"],
             # asset_keys are storage paths: meaningless to the model, so left out.
             "brand_catalog": as_json(
-                {k: v for k, v in state["brand_catalog"].items() if k != "asset_keys"}
+                {k: v for k, v in state["brand_catalog"].items() if k not in _NOT_FOR_LLM}
             ),
             "calendar_context": as_json(state.get("calendar_context")),
             "news_trend_context": as_json(state.get("news_trend_context")),
+            "owner_note": owner_note_line(state),
             "revision_notes": revision_notes(state),
         },
     )

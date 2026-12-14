@@ -8,7 +8,7 @@ import operator
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, NotRequired, Required, TypedDict
+from typing import Annotated, Literal, NotRequired, Required, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -79,6 +79,8 @@ class BrandCatalog(TypedDict):
     city: NotRequired[str]
     tone: NotRequired[str]
     featured_product_id: NotRequired[str | None]
+    logo_key: NotRequired[str | None]  # the shop's uploaded logo, if any
+    font_pairing: NotRequired[str | None]  # brand_presets id, or None (pair by tone)
 
 
 class CreativeBrief(TypedDict):
@@ -125,6 +127,12 @@ class CampaignState(TypedDict, total=False):
 
     # Production layer: None for TWEET (text only)
     artifact_minio_key: str | None
+    # Every rendered option, the chosen one first (posts get alternative layouts)
+    variant_keys: list[str]
+
+    # Owner's choices when drafting by hand (None: rotation / nothing specific)
+    requested_product_id: str | None
+    owner_note: str | None
 
     # Verification layer
     qa_passed: bool
@@ -142,6 +150,9 @@ class CampaignState(TypedDict, total=False):
 # --- REST API schemas (DESIGN.md section 5) ------------------------------------------------
 
 HexColor = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$", examples=["#7B3F00"])]
+FontPairingId = Literal[
+    "friendly", "premium", "playful", "bold", "modern", "traditional", "custom"
+]  # common/brand_presets.py FONT_PAIRINGS + CUSTOM_PAIRING (a test keeps them in sync)
 
 
 class ShopCreate(BaseModel):
@@ -152,6 +163,7 @@ class ShopCreate(BaseModel):
     brand_secondary_color: HexColor = "#FFFFFF"
     brand_font: str = Field(default="Poppins", max_length=60)
     tone: str = Field(default="friendly", max_length=60)
+    font_pairing: FontPairingId | None = None
     schedule_frequency: ScheduleFrequency = ScheduleFrequency.DAILY
 
 
@@ -165,6 +177,7 @@ class ShopUpdate(BaseModel):
     brand_secondary_color: HexColor | None = None
     brand_font: str | None = Field(default=None, max_length=60)
     tone: str | None = Field(default=None, max_length=60)
+    font_pairing: FontPairingId | None = None
     schedule_frequency: ScheduleFrequency | None = None
 
 
@@ -177,6 +190,7 @@ class AssetResponse(BaseModel):
     discount_text: str | None
     minio_image_key: str
     is_active: bool
+    last_featured_at: datetime | None = None  # rotation: least recently featured goes next
     image_url: str | None = None  # presigned, public endpoint; filled by the API
 
 
@@ -191,20 +205,36 @@ class ShopResponse(BaseModel):
     brand_secondary_color: str
     brand_font: str
     tone: str
+    font_pairing: str | None = None
     logo_minio_key: str | None
     schedule_frequency: ScheduleFrequency
     created_at: datetime
     products: list[AssetResponse] = []
+    logo_url: str | None = None  # presigned, public endpoint; filled by the API
+
+
+OWNER_NOTE_LIMIT = 300
 
 
 class CampaignGenerateRequest(BaseModel):
     shop_id: uuid.UUID
     format: CampaignFormat
+    product_id: uuid.UUID | None = Field(
+        default=None, description="Feature this product; default: the next one in rotation"
+    )
+    note: str | None = Field(
+        default=None, max_length=OWNER_NOTE_LIMIT,
+        description="Anything specific the owner wants in this draft",
+    )  # fmt: skip
 
 
 class CampaignQueuedResponse(BaseModel):
     campaign_id: uuid.UUID
     status: CampaignStatus
+
+
+class CampaignVariantRequest(BaseModel):
+    key: str = Field(description="One of the campaign's variant_keys")
 
 
 class CampaignUpdate(BaseModel):
@@ -232,6 +262,10 @@ class CampaignResponse(BaseModel):
     hashtags: list[str]
     minio_output_key: str | None
     media_url: str | None = None  # presigned, public endpoint; None for TWEET / not ready
+    variant_keys: list[str] = []  # every rendered option; minio_output_key is the chosen one
+    product_id: uuid.UUID | None = None  # the featured product
+    owner_note: str | None = None  # what the owner asked for in this draft
+    variant_urls: list[str] = []  # presigned, same order as variant_keys
     qa_feedback: str | None
     retry_count: int
     error_message: str | None

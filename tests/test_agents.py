@@ -129,6 +129,21 @@ def test_featured_product_rotates_between_campaigns(shop):
     assert second["offer"] == "Samosa"
 
 
+def test_picked_product_is_featured_instead_of_the_next_in_line(shop):
+    samosa = next(p for p in shop.products if p.title == "Samosa")
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET, product_id=samosa.id))
+    assert campaign.agent_metadata["brand_catalog"]["offer"] == "Samosa"
+    # Rotation carries on: Samosa was just featured, so Masala chai is next.
+    following = run(make_campaign(shop, CampaignFormat.TWEET))
+    assert following.agent_metadata["brand_catalog"]["offer"].startswith("Masala chai")
+    assert following.product_id is not None  # the rotation's pick is recorded too
+
+
+def test_owner_note_steers_the_mock_brief(shop):
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET, owner_note="Open till midnight!"))
+    assert campaign.agent_metadata["creative_brief"]["hook"] == "Open till midnight!"
+
+
 def test_reel_uploads_playable_1080x1920_mp4_and_cleans_scratch(shop, test_bucket, tmp_path):
     campaign_id = make_campaign(shop, CampaignFormat.REEL)
     campaign = run(campaign_id)
@@ -350,6 +365,12 @@ SAFE_TREND = {"local_hook": "the first cool evening in Bengaluru", "safe_to_use"
               "reason": "pleasant weather"}  # fmt: skip
 POST = {"css": "#t{position:absolute;top:600px;color:#fff;font-size:80px}",
         "body": '<img src="product.jpg" alt=""><div id="t">Chai Corner: 20% off</div>'}  # fmt: skip
+POST_SLOTS = {"layout": "split", "scheme": "brand", "headline": "Diwali chai, 20% off",
+              "emphasis": "20% off", "subline": "Masala chai with fresh ginger, all week.",
+              "badge": "20% OFF", "cta": "Drop by today"}  # fmt: skip
+REEL_SLOTS = {"layout": "kinetic", "scheme": "dark", "hook": "Diwali is near, chai is ready",
+              "emphasis": "chai", "detail": "Masala chai at 20% off all week",
+              "badge": "20% OFF", "cta": "Drop by today"}  # fmt: skip
 REEL = {
     "css": "#hook{top:200px;font-size:96px}",
     "body": '<h1 id="hook" class="clip" data-start="0" data-duration="5" '
@@ -445,7 +466,19 @@ def fake_renderers(monkeypatch):
 
     monkeypatch.setattr(html_media, "render_post", recorder(render_mock_post))
     monkeypatch.setattr(html_media, "render_reel", recorder(render_mock_reel))
+    # Chrome may not be installed here, and the mock renders are flat colour on purpose.
+    from worker.renderers import visual_qa
+
+    monkeypatch.setattr(visual_qa, "audit_page", lambda job, size, times=None: [])
+    monkeypatch.setattr(visual_qa, "blank_problems", lambda media, times=None: [])
     return seen, failures
+
+
+def test_real_mode_owner_note_reaches_the_creative_director(shop, fake_llm):
+    run(make_campaign(shop, CampaignFormat.TWEET, owner_note="Make it about Christmas"))
+    prompt = fake_llm.user_prompt("CreativeBriefOut")
+    assert "Owner's request for this draft" in prompt and "Make it about Christmas" in prompt
+    assert "asset_keys" not in prompt and "logo_key" not in prompt  # no storage paths
 
 
 def test_real_mode_tweet_uses_llm_output_and_records_cost(shop, fake_llm):
@@ -458,7 +491,10 @@ def test_real_mode_tweet_uses_llm_output_and_records_cost(shop, fake_llm):
     assert campaign.hashtags == ["#Diwali", "#ChaiCorner"]
     usage = {u["agent"]: u for u in campaign.agent_metadata["llm_usage"]}
     assert set(usage) == {"NewsTrendAgent", "CreativeDirectorAgent", "CopyTweetAgent"}
-    assert all(u["prompt_version"] == "v1" and u["cost_usd"] == 0.0005 for u in usage.values())
+    assert all(u["cost_usd"] == 0.0005 for u in usage.values())
+    assert {a: u["prompt_version"] for a, u in usage.items()} == {
+        "NewsTrendAgent": "v1", "CreativeDirectorAgent": "v2", "CopyTweetAgent": "v1",
+    }  # fmt: skip
     assert usage["CreativeDirectorAgent"]["model"] == get_settings().llm_model_smart
     # The director saw the shop, the date context and the trend, but no storage keys.
     director_prompt = fake_llm.user_prompt("CreativeBriefOut")
@@ -543,33 +579,127 @@ def test_news_degrades_without_any_source(shop, fake_llm, monkeypatch):
 # Static post and reel
 
 
-def test_real_mode_static_post_renders_llm_html_with_local_photo(
+def test_real_mode_static_post_fills_a_designed_layout(
     shop, fake_llm, product_photo, fake_renderers, test_bucket
 ):
     seen, _ = fake_renderers
-    fake_llm.script["PostDesignOut"] = [POST]
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS]
     campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
     assert campaign.minio_output_key.endswith(".png")
     job = seen[0]
-    assert job["files"] == ["index.html", "product.jpg"]  # photo staged next to the page
-    assert POST["body"] in job["html"] and "--brand-primary: #7B3F00" in job["html"]
-    assert "Product photo file: product.jpg" in fake_llm.user_prompt("PostDesignOut")
+    assert job["files"] == ["fonts", "index.html", "product.jpg"]  # photo + fonts staged
+    html = job["html"]
+    assert 'Diwali chai, <span class="em">20% off</span>' in html and "Chai Corner" in html
+    assert 'src: url("fonts/poppins-latin-800-normal.woff2")' in html  # real Poppins
+    assert "--bg: #7B3F00" in html and 'src="product.jpg"' in html
+    prompt = fake_llm.user_prompt("PostLayoutOut")
+    assert "A product photo is available" in prompt and "- showcase:" in prompt
     agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]
     assert "StaticPostAgent" in agents
 
 
-def test_real_mode_reel_uses_hyperframes_template(
+def test_post_offers_alternative_layouts_without_another_llm_call(
     shop, fake_llm, product_photo, fake_renderers, test_bucket
 ):
+    from common.storage import get_storage
+
+    seen, _ = fake_renderers
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    assert len(campaign.variant_keys) == 3 and campaign.variant_keys[0] == campaign.minio_output_key
+    assert all(get_storage().head(key) for key in campaign.variant_keys)
+    assert len(fake_llm.requests["PostLayoutOut"]) == 1  # same text, other layouts
+    assert len({job["html"] for job in seen}) == 3
+
+
+def test_visual_qa_problem_goes_back_to_the_llm_before_rendering(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, monkeypatch
+):
+    from worker.renderers import visual_qa
+
+    audits = iter([['Text "Diwali chai, 20% off" runs off the canvas'], [], [], []])
+    monkeypatch.setattr(visual_qa, "audit_page", lambda job, size, times=None: next(audits))
+    seen, _ = fake_renderers
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS, POST_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW and campaign.retry_count == 1
+    assert len(seen) == 3  # the broken page was never rendered
+    assert "Visual QA" in fake_llm.user_prompt("PostLayoutOut", 1)
+
+
+def test_shop_logo_is_staged_and_shown_next_to_the_name(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    import io
+
+    from PIL import Image
+
+    from common.storage import get_storage, logo_key
+
+    buffer = io.BytesIO()
+    Image.new("RGBA", (300, 120), (200, 30, 30, 255)).save(buffer, "PNG")
+    key = logo_key(shop.id, "png")
+    get_storage().upload_bytes(key, buffer.getvalue(), "image/png")
+    with session_scope() as session:
+        session.get(Shop, shop.id).logo_minio_key = key
+
+    seen, _ = fake_renderers
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    assert "logo.png" in seen[0]["files"]
+    assert '<span class="logo-chip "><img src="logo.png"' in seen[0]["html"]
+
+
+def test_real_mode_reel_fills_an_animated_layout(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket
+):
+    seen, _ = fake_renderers
+    fake_llm.script["ReelLayoutOut"] = [REEL_SLOTS]
+    campaign = run(make_campaign(shop, CampaignFormat.REEL))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    job = seen[0]
+    assert job["files"] == ["fonts", "gsap.min.js", "index.html", "product.jpg"]
+    html = job["html"]
+    assert 'data-composition-id="reel"' in html and 'data-duration="5"' in html
+    assert 'window.__timelines["reel"] = tl' in html and "Masala chai at 20% off" in html
+    assert "Video length: 5 seconds" in fake_llm.user_prompt("ReelLayoutOut")
+
+
+def test_freeform_mode_renders_llm_html_with_local_photo(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, settings_env
+):
+    settings_env(visual_mode="freeform")
+    seen, _ = fake_renderers
+    fake_llm.script["PostDesignOut"] = [POST]
+    campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
+
+    assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
+    job = seen[0]
+    assert job["files"] == ["fonts", "index.html", "product.jpg"]
+    assert POST["body"] in job["html"] and "--brand-primary: #7B3F00" in job["html"]
+    assert '"Poppins", sans-serif' in job["html"]  # bundled font, loaded locally
+    assert "Product photo file: product.jpg" in fake_llm.user_prompt("PostDesignOut")
+
+
+def test_freeform_reel_uses_hyperframes_template(
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, settings_env
+):
+    settings_env(visual_mode="freeform")
     seen, _ = fake_renderers
     fake_llm.script["ReelSceneOut"] = [REEL]
     campaign = run(make_campaign(shop, CampaignFormat.REEL))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW, campaign.error_message
     job = seen[0]
-    assert job["files"] == ["gsap.min.js", "index.html", "product.jpg"]
+    assert job["files"] == ["fonts", "gsap.min.js", "index.html", "product.jpg"]
     html = job["html"]
     assert 'data-composition-id="reel"' in html and 'data-duration="5"' in html
     assert REEL["timeline_js"] in html and 'window.__timelines["reel"] = tl' in html
@@ -577,8 +707,9 @@ def test_real_mode_reel_uses_hyperframes_template(
 
 
 def test_unsafe_llm_html_is_repaired_before_rendering(
-    shop, fake_llm, product_photo, fake_renderers, test_bucket
+    shop, fake_llm, product_photo, fake_renderers, test_bucket, settings_env
 ):
+    settings_env(visual_mode="freeform")
     seen, _ = fake_renderers
     evil = POST | {"body": '<img src="http://minio:9000/sellorita-media/secret.png">'}
     fake_llm.script["PostDesignOut"] = [evil, POST]
@@ -595,12 +726,12 @@ def test_render_failure_is_retried_and_its_tokens_are_still_counted(
 ):
     seen, failures = fake_renderers
     failures["count"] = 1
-    fake_llm.script["PostDesignOut"] = [POST, POST]
+    fake_llm.script["PostLayoutOut"] = [POST_SLOTS, POST_SLOTS]
     campaign = run(make_campaign(shop, CampaignFormat.STATIC_POST))
 
     assert campaign.status is CampaignStatus.PENDING_REVIEW
-    assert campaign.retry_count == 1 and len(seen) == 2
-    retry_prompt = fake_llm.user_prompt("PostDesignOut", 1)
+    assert campaign.retry_count == 1 and len(seen) == 1 + 3  # failed try, then 3 layouts
+    retry_prompt = fake_llm.user_prompt("PostLayoutOut", 1)
     assert "chrome exited 1: boom" in retry_prompt  # the render error became QA feedback
     agents = [u["agent"] for u in campaign.agent_metadata["llm_usage"]]
     assert agents.count("StaticPostAgent") == 2  # the failed attempt's tokens are recorded too

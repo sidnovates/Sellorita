@@ -46,6 +46,11 @@ def output_key(shop_id: uuid.UUID | str, campaign_id: uuid.UUID | str, ext: str)
     return f"shops/{shop_id}/outputs/{campaign_id}.{ext}"
 
 
+def variant_key(shop_id: uuid.UUID | str, campaign_id: uuid.UUID | str, n: int, ext: str) -> str:
+    """Alternative layout n (2, 3, ...) of a post, for the reviewer to choose from."""
+    return f"shops/{shop_id}/outputs/{campaign_id}-v{n}.{ext}"
+
+
 # --- Client ------------------------------------------------------------------------------------
 
 

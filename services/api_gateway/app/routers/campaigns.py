@@ -22,7 +22,7 @@ from sqlalchemy import select
 
 from app.deps import DbSession, DispatcherDep, StorageDep
 from common.logger import bind_context, get_logger
-from common.models import Campaign, Shop
+from common.models import Campaign, ProductOffer, Shop
 from common.schemas import (
     TWEET_LIMIT,
     CampaignFormat,
@@ -33,6 +33,7 @@ from common.schemas import (
     CampaignStatus,
     CampaignTrigger,
     CampaignUpdate,
+    CampaignVariantRequest,
     tweet_length,
 )
 from common.storage import Storage
@@ -57,6 +58,7 @@ def campaign_response(campaign: Campaign, storage: Storage) -> CampaignResponse:
     response = CampaignResponse.model_validate(campaign)
     if campaign.minio_output_key:
         response.media_url = storage.presigned_url(campaign.minio_output_key)
+    response.variant_urls = [storage.presigned_url(key) for key in campaign.variant_keys]
     return response
 
 
@@ -72,6 +74,12 @@ async def generate_campaign(
     the client polls `GET /campaigns/{id}` until the status leaves QUEUED/PROCESSING."""
     if await session.get(Shop, body.shop_id) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Shop {body.shop_id} not found")
+    if body.product_id is not None:
+        product = await session.get(ProductOffer, body.product_id)
+        if product is None or product.shop_id != body.shop_id or not product.is_active:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "Not an active product of this shop"
+            )
 
     campaign = Campaign(
         id=uuid.uuid4(),
@@ -79,6 +87,8 @@ async def generate_campaign(
         format=body.format,
         status=CampaignStatus.QUEUED,
         trigger=CampaignTrigger.MANUAL,
+        product_id=body.product_id,
+        owner_note=(body.note or "").strip() or None,
     )
     session.add(campaign)
     # Commit *before* enqueueing: a fast worker could otherwise pick up the task and
@@ -98,7 +108,13 @@ async def generate_campaign(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Task queue unavailable, try again later"
         ) from exc
 
-    log.info("campaign_queued", format=body.format, trigger=CampaignTrigger.MANUAL)
+    log.info(
+        "campaign_queued",
+        format=body.format,
+        trigger=CampaignTrigger.MANUAL,
+        picked_product=body.product_id is not None,
+        with_note=bool(campaign.owner_note),
+    )
     return CampaignQueuedResponse(campaign_id=campaign.id, status=campaign.status)
 
 
@@ -153,6 +169,27 @@ async def update_campaign(
     campaign.caption, campaign.hashtags = caption, hashtags
     await commit_and_refresh(session, campaign)
     log.info("campaign_edited", fields=sorted(body.model_dump(exclude_none=True)))
+    return campaign_response(campaign, storage)
+
+
+@router.post("/{campaign_id}/variant", responses=CONFLICT)
+async def select_variant(
+    campaign_id: uuid.UUID, body: CampaignVariantRequest, session: DbSession, storage: StorageDep
+) -> CampaignResponse:
+    """Reviewer picks one of the rendered layouts; it becomes the campaign's media."""
+    campaign = await lock_campaign(session, campaign_id)
+    if campaign.status not in EDITABLE:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"Only PENDING_REVIEW campaigns can change layout, "
+            f"this one is {campaign.status}",
+        )  # fmt: skip
+    if body.key not in campaign.variant_keys:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Not one of this campaign's variants"
+        )
+    campaign.minio_output_key = body.key
+    await commit_and_refresh(session, campaign)
+    log.info("campaign_variant_selected", index=campaign.variant_keys.index(body.key))
     return campaign_response(campaign, storage)
 
 
