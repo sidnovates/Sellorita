@@ -8,8 +8,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: sellorita
   annotations:
-    # Allow uploading high-resolution product images without hitting 1MB NGINX default limit
-    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    # Allow 10 MB product photo uploads + multipart overhead without hitting NGINX's 1 MB
+    # default, while blocking giant request bodies at the edge (matches API 12 MiB cap).
+    nginx.ingress.kubernetes.io/proxy-body-size: "12m"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
 spec:
   ingressClassName: nginx

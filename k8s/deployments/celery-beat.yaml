@@ -2,8 +2,8 @@
 # Must ALWAYS run as exactly 1 replica (`Recreate` strategy, never autoscaled)
 # so scheduled campaigns (`schedule_due_campaigns`) are never enqueued twice.
 #
-# No Vault secrets: Beat only publishes the periodic task to Redis (no password);
-# the agent-worker runs it against Postgres. Least privilege = nothing to inject.
+# Only REDIS_PASSWORD from Vault: Beat only publishes the periodic task to Redis;
+# the agent-worker runs it against Postgres. Least privilege = nothing else injected.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,7 +24,17 @@ spec:
       labels:
         app: celery-beat
         app.kubernetes.io/part-of: sellorita
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "sellorita-app"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/agent-inject-secret-env: "secret/data/sellorita/prod"
+        vault.hashicorp.com/agent-inject-template-env: |
+          {{- with secret "secret/data/sellorita/prod" -}}
+          export REDIS_PASSWORD='{{ .Data.data.REDIS_PASSWORD }}'
+          {{- end }}
     spec:
+      serviceAccountName: sellorita-app
       securityContext:
         appArmorProfile:
           type: Unconfined
@@ -35,7 +45,9 @@ spec:
           envFrom:
             - configMapRef:
                 name: sellorita-config
-          command: ["celery", "-A", "worker.celery_app", "beat", "--loglevel=info"]
+          command: ["/bin/sh", "-c"]
+          args:
+            - ". /vault/secrets/env && exec celery -A worker.celery_app beat --loglevel=info"
           resources:
             requests:
               cpu: "50m"

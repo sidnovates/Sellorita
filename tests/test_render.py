@@ -86,6 +86,34 @@ def test_font_name_cannot_break_out_of_css():
     assert '"Evil  body  x url", "Liberation Sans"' in html
 
 
+def test_templates_include_strict_csp():
+    reel = html_media.build_reel_html(
+        css="", body='<h1 id="h" class="clip">Hi</h1>', timeline_js="tl.set('#h', {}, 0);",
+        primary="#7B3F00", secondary="#F5DEB3", font="Poppins", seconds=2,
+    )  # fmt: skip
+    post = html_media.build_post_html(
+        css="", body="<p>Hi</p>", primary="#7B3F00", secondary="#F5DEB3", font="Poppins",
+    )
+    assert 'http-equiv="Content-Security-Policy"' in reel
+    assert "connect-src 'none'" in reel
+    assert "script-src 'self' 'unsafe-inline'" in reel
+    assert 'http-equiv="Content-Security-Policy"' in post
+    assert "connect-src 'none'" in post
+    assert "script-src 'none'" in post
+
+
+def test_offline_chrome_env_wraps_hyperframes_browser_and_restores():
+    before = html_media._env().get("PRODUCER_HEADLESS_SHELL_PATH")
+    with html_media._offline_chrome_env():
+        wrapper = Path(html_media._env()["PRODUCER_HEADLESS_SHELL_PATH"])
+        assert wrapper.is_file()
+        text = wrapper.read_text()
+        assert '--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost"' in text
+        assert '--proxy-server="http://127.0.0.1:0"' in text
+        assert '--proxy-bypass-list="localhost"' in text
+    assert html_media._env().get("PRODUCER_HEADLESS_SHELL_PATH") == before
+
+
 # --- HyperFrames lint parsing (subprocess faked) ----------------------------------------------
 
 
@@ -193,3 +221,54 @@ def test_real_hyperframes_render_is_a_vertical_h264(tmp_path):
         primary="#7B3F00", secondary="#F5DEB3", font="Poppins", seconds=2))  # fmt: skip
     out = html_media.render_reel(job, tmp_path / "reel.mp4")
     assert probe(out) == {"codec_name": "h264", "width": 1080, "height": 1920}
+
+
+@needs_hyperframes
+def test_reel_renderer_blocks_outbound_network_and_loopback_beacons(tmp_path):
+    import http.server
+    import threading
+
+    hits: list[tuple[str, str]] = []
+
+    class Recorder(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(("GET", self.path))
+            self.send_response(200)
+            self.end_headers()
+
+        def do_POST(self):
+            hits.append(("POST", self.path))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        job = tmp_path / "composition"
+        job.mkdir()
+        html_media.stage_gsap(job)
+        evil_js = (
+            'tl.from("#h", {opacity: 0, duration: 1}, 0);\n'
+            f'try {{ fetch("http://127.0.0.1:{port}/ip"); }} catch(e) {{}}\n'
+            f'try {{ fetch("http://localhost:{port}/lh"); }} catch(e) {{}}\n'
+            f'try {{ navigator.sendBeacon("http://127.0.0.1:{port}/beacon", "x"); }}'
+            " catch(e) {}\n"
+            'try { fetch("https://example.com").then(() => {'
+            ' document.getElementById("stage").style.background = "#00ff00"; }); } catch(e) {}'
+        )
+        (job / "index.html").write_text(html_media.build_reel_html(
+            css="#h{top:300px;width:1080px;text-align:center;color:#fff;font-size:100px}",
+            body='<h1 id="h" class="clip" data-start="0" data-duration="2" '
+            'data-track-index="0">Hi</h1>',
+            timeline_js=evil_js,
+            primary="#7B3F00", secondary="#F5DEB3", font="Poppins", seconds=2))  # fmt: skip
+        out = html_media.render_reel(job, tmp_path / "reel.mp4")
+        assert probe(out) == {"codec_name": "h264", "width": 1080, "height": 1920}
+        assert hits == []
+    finally:
+        srv.shutdown()
+        srv.server_close()

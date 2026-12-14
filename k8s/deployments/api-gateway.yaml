@@ -1,5 +1,5 @@
 # FastAPI Gateway Deployment with zero-downtime RollingUpdate, /healthz & /readyz probes,
-# and HashiCorp Vault secret injection (DB + MinIO only: the API never calls the LLM).
+# and HashiCorp Vault secret injection (DB + Redis + MinIO only: never calls the LLM).
 # No `replicas:` here: the HPA (k8s/autoscaling/api-hpa.yaml, 2-4) owns the count, and
 # re-applying this file must not reset it.
 apiVersion: apps/v1
@@ -32,6 +32,7 @@ spec:
         vault.hashicorp.com/agent-inject-template-env: |
           {{- with secret "secret/data/sellorita/prod" -}}
           export POSTGRES_PASSWORD='{{ .Data.data.POSTGRES_PASSWORD }}'
+          export REDIS_PASSWORD='{{ .Data.data.REDIS_PASSWORD }}'
           export MINIO_ROOT_USER='{{ .Data.data.MINIO_ROOT_USER }}'
           export MINIO_ROOT_PASSWORD='{{ .Data.data.MINIO_ROOT_PASSWORD }}'
           {{- end }}
