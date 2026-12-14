@@ -1,6 +1,8 @@
-# KEDA ScaledObject for agent-worker:
+# KEDA TriggerAuthentication + ScaledObject for agent-worker:
 # Watches the length of the Redis `campaigns` queue (DB 0) and autoscales
 # agent-worker pods from 1 -> 3 replicas under concurrent campaign generation load.
+# The `keda-redis-auth` Secret is populated out-of-band by Ansible (`roles/hashicorp`)
+# from `vault.yml` so no Redis password is ever committed to Git.
 #
 # Why 3, not 5: each worker may use up to 2 CPU / 2 GiB while rendering, and the demo VM
 # has 4 vCPU / 12 GB shared with Jenkins, Elasticsearch/Kibana and Vault. More pods than
@@ -11,6 +13,20 @@
 # behaviour is set below. The queue only counts *waiting* tasks, so an empty queue does
 # not mean idle workers; the scale-down waits 5 minutes, and a worker that is still
 # rendering gets SIGTERM and finishes its task (terminationGracePeriodSeconds: 900).
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: keda-redis-auth
+  namespace: sellorita
+  labels:
+    app: agent-worker
+    app.kubernetes.io/part-of: sellorita
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: keda-redis-auth
+      key: password
+---
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
@@ -42,3 +58,5 @@ spec:
         listName: campaigns
         listLength: "2"
         enableTLS: "false"
+      authenticationRef:
+        name: keda-redis-auth

@@ -35,3 +35,6 @@ Plans/README.md
 # Celery Beat local schedule state
 celerybeat-schedule*
 evals/reports/
+
+#Bug report
+QA_SECURITY_REPORT.md

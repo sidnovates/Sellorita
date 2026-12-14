@@ -13,6 +13,7 @@ x-app-env: &app-env
   POSTGRES_PASSWORD: sellorita_dev
   REDIS_HOST: redis
   REDIS_PORT: 6379
+  REDIS_PASSWORD: sellorita_dev
   MINIO_INTERNAL_ENDPOINT: http://minio:9000
   MINIO_PUBLIC_ENDPOINT: http://localhost:9000
   MINIO_ROOT_USER: sellorita
@@ -52,7 +53,9 @@ services:
     image: redis:7.4-alpine
     container_name: sellorita-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      REDIS_PASSWORD: sellorita_dev
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     ports:
       - "6379:6379"
     volumes:
@@ -60,7 +63,7 @@ services:
     networks:
       - sellorita-network
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
