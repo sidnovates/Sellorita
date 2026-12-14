@@ -88,15 +88,27 @@ def test_readyz_all_up(client):
     assert response.json() == {"status": "ok", "db": "up", "redis": "up", "minio": "up"}
 
 
-def test_readyz_returns_503_when_a_dependency_is_down(client, monkeypatch):
-    async def down() -> bool:
-        raise ConnectionError("refused")
+async def _down() -> bool:
+    raise ConnectionError("refused")
 
-    monkeypatch.setitem(health.CHECKS, "db", down)
+
+def test_readyz_returns_503_only_when_postgres_is_down(client, monkeypatch):
+    monkeypatch.setitem(health.CHECKS, "db", _down)
     monkeypatch.setitem(health.CHECKS, "redis", lambda: _true())
     response = client.get("/api/v1/readyz")
     assert response.status_code == 503
-    assert response.json() == {"status": "degraded", "db": "down", "redis": "up", "minio": "up"}
+    assert response.json() == {"status": "down", "db": "down", "redis": "up", "minio": "up"}
+
+
+@pytest.mark.parametrize("optional", ["redis", "minio"])
+def test_readyz_stays_ready_but_degraded_without_redis_or_minio(client, monkeypatch, optional):
+    # R1: a Redis or MinIO blip must not pull every API pod out of the Service.
+    for name in ("redis", "minio"):
+        monkeypatch.setitem(health.CHECKS, name, lambda: _true())
+    monkeypatch.setitem(health.CHECKS, optional, _down)
+    response = client.get("/api/v1/readyz")
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded" and response.json()[optional] == "down"
 
 
 async def _true() -> bool:
@@ -139,6 +151,38 @@ def test_shop_keeps_its_font_pairing(client):
     assert create_shop(client)["font_pairing"] is None  # API default: pair fonts by tone
     bad = client.post("/api/v1/shops", json=SHOP | {"font_pairing": "comic"})
     assert bad.status_code == 422
+
+
+# M2: PostgreSQL cannot store NUL, and UTF-8 cannot encode a lone surrogate (JSON
+# "\ud800"); both used to reach commit() and come back as HTTP 500.
+@pytest.mark.parametrize("bad", ["Chai\\u0000Corner", "\\ud800"], ids=["nul", "lone-surrogate"])
+def test_unstorable_text_is_a_422_not_a_500(client, bad):
+    raw = json.dumps(SHOP)[:-1] + f', "city": "{bad}"}}'  # raw JSON escapes, as a client sends
+    response = client.post(
+        "/api/v1/shops", content=raw, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_upload_form_text_with_nul_is_a_422(client):
+    shop = create_shop(client)
+    assert upload(client, shop["id"], title="Tea\x00pot").status_code == 422
+
+
+def test_api_responses_carry_browser_safety_headers(client):
+    # M5: the API is also reached directly through the ingress, not only via nginx.
+    headers = client.get("/api/v1/healthz").headers
+    assert headers["x-frame-options"] == "DENY" and headers["x-content-type-options"] == "nosniff"
+    assert headers["referrer-policy"] == "strict-origin-when-cross-origin"
+
+
+def test_frontend_nginx_sends_security_headers():
+    from pathlib import Path
+
+    conf = (Path(__file__).parent.parent / "docker" / "nginx.conf").read_text(encoding="utf-8")
+    for header in ("X-Frame-Options", "X-Content-Type-Options", "Referrer-Policy"):
+        assert f"add_header {header}" in conf
+    assert "frame-ancestors 'none'" in conf and "${MEDIA_ORIGIN}" in conf
 
 
 def test_unknown_shop_is_404(client):

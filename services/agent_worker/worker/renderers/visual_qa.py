@@ -24,6 +24,7 @@ from pathlib import Path
 
 from common.logger import get_logger
 from common.settings import get_settings
+from worker.renderers import sandbox
 
 log = get_logger(__name__)
 
@@ -183,14 +184,15 @@ def audit_page(job_dir: Path, size: tuple[int, int], times: list[float] | None =
     )
     settings = get_settings()
     try:
-        result = subprocess.run(
-            [settings.chrome_binary, "--headless", "--no-sandbox", "--disable-gpu",
-             "--hide-scrollbars", "--force-device-scale-factor=1",
-             f"--window-size={width},{height}", "--virtual-time-budget=5000",
-             "--host-resolver-rules=MAP * ~NOTFOUND", "--dump-dom", audit_file.as_uri()],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=settings.render_timeout_seconds,
-        )  # fmt: skip
+        with sandbox.serve_job(job_dir) as base:  # never file:// (sandbox.py)
+            result = subprocess.run(
+                [settings.chrome_binary, "--headless", "--no-sandbox", "--disable-gpu",
+                 "--hide-scrollbars", "--force-device-scale-factor=1",
+                 f"--window-size={width},{height}", "--virtual-time-budget=5000",
+                 *sandbox.OFFLINE_FLAGS, "--dump-dom", base + audit_file.name],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=settings.render_timeout_seconds,
+            )  # fmt: skip
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         log.warning("visual_audit_unavailable", error=str(exc))
         return []  # the audit is a safety net; never fail a campaign because it can't run

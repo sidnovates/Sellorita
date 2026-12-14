@@ -18,7 +18,11 @@ FROM nginx:alpine
 
 RUN rm -rf /usr/share/nginx/html/*
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+# A template: the image's entrypoint fills in ${MEDIA_ORIGIN} (see nginx.conf) at start-up
+# and writes /etc/nginx/conf.d/default.conf.
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
+ENV MEDIA_ORIGIN=http://localhost:9000
 
 EXPOSE 80
 

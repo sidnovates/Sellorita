@@ -7,6 +7,14 @@ Kubernetes uses them differently:
 * **readiness** (`/readyz`): "can this pod serve traffic right now?" If it fails, K8s
   only *removes the pod from the Service* until it passes again. During a RollingUpdate,
   a new pod gets traffic only once it is ready, which is what makes it zero-downtime.
+
+Readiness depends on PostgreSQL only. Every endpoint needs the database, but only some
+need the others: Redis only for queuing a new draft (`POST /campaigns/generate`, which
+answers 503 on its own while the queue is down) and MinIO only for uploads (presigned
+URLs are signed locally). Failing readiness on them used to pull *every* API pod out
+of the Service during a Redis or MinIO blip, taking the whole dashboard down, reviews
+and all, with nothing a restart or reroute could fix. They are still checked and
+reported, so a dashboard or an alert can see "degraded".
 """
 
 from __future__ import annotations
@@ -53,6 +61,8 @@ CHECKS: dict[str, Callable[[], Awaitable[bool]]] = {
     "redis": check_redis,
     "minio": check_minio,
 }
+# Without these the pod cannot serve anything; the rest only degrade some features.
+REQUIRED = frozenset({"db"})
 
 
 async def _run(name: str) -> bool:
@@ -69,11 +79,14 @@ async def healthz() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.get("/readyz", responses={503: {"description": "A dependency is down"}})
+@router.get("/readyz", responses={503: {"description": "PostgreSQL is unreachable"}})
 async def readyz() -> JSONResponse:
-    """Readiness: PostgreSQL, Redis and MinIO are all reachable (checked in parallel)."""
+    """Readiness: 503 only when a REQUIRED dependency (PostgreSQL) is down. Redis and
+    MinIO are checked too (in parallel) and reported: status "degraded" means the pod
+    serves traffic, but drafting or uploads may fail until they are back."""
     names = list(CHECKS)
-    results = await asyncio.gather(*(_run(n) for n in names))
-    body = {name: ("up" if ok else "down") for name, ok in zip(names, results, strict=True)}
-    ready = all(results)
-    return JSONResponse({"status": "ok" if ready else "degraded", **body}, 200 if ready else 503)
+    results = dict(zip(names, await asyncio.gather(*(_run(n) for n in names)), strict=True))
+    body = {name: ("up" if ok else "down") for name, ok in results.items()}
+    ready = all(results[name] for name in REQUIRED)
+    status = "ok" if all(results.values()) else ("degraded" if ready else "down")
+    return JSONResponse({"status": status, **body}, 200 if ready else 503)

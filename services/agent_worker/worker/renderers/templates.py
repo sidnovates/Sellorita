@@ -26,6 +26,7 @@ from string import Template
 from urllib.parse import quote
 
 from worker.renderers import fonts as font_lib
+from worker.renderers import sandbox
 from worker.renderers.fonts import FontPair
 from worker.renderers.palette import Palette, Variant
 
@@ -224,6 +225,7 @@ def _page(*, width: int, height: int, brand: Brand, variant: Variant, css: str, 
 <html>
 <head>
 <meta charset="utf-8">
+{sandbox.csp_meta(allow_scripts=True)}
 <style>
 {brand.font_css}
 :root {{ {root} }}

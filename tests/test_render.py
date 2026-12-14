@@ -8,6 +8,7 @@ installed (the worker image) and are skipped elsewhere.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -45,6 +46,49 @@ from worker.renderers.palette import VARIANTS, Palette, contrast
 def test_unsafe_fragments_are_rejected(fragment, problem):
     problems = html_media.unsafe_fragment_problems(**fragment)
     assert any(problem in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("fragment", "problem"),
+    [
+        # M6: disguised schemes and URLs
+        ({"body": '<img src="&#104;ttps://evil.example/x.png">'}, "external URLs"),
+        ({"body": '<img src="ht\ttp://evil.example/x.png">'}, "external URLs"),
+        ({"css": "#a { background: url(\\68 ttp://evil.example/x.png) }"}, "external URLs"),
+        ({"body": '<img srcset="//evil.example/x.png 2x" src="product.jpg">'}, "file names"),
+        ({"css": "#a { background: image-set('x.png' 1x) }"}, "image-set"),
+        ({"body": '<a href="javascript:alert(1)">x</a>'}, "external URLs"),
+        ({"body": '<img src="data:image/svg+xml,<svg/>">'}, "file names"),
+        # M7: local files outside the job folder
+        ({"body": '<img src="/tmp/secret.png">'}, "file names"),
+        ({"body": '<img src="../../etc/passwd">'}, "file names"),
+        ({"body": '<img src="..\\secret.png">'}, "file names"),
+        ({"css": "#a { background: url('/var/run/secrets/token') }"}, "file names"),
+        # M6: dynamic JS
+        ({"js": 'window["fe" + "tch"]("/x")'}, "timeline_js may only"),
+        ({"js": '\\u0066etch("/x")'}, "network"),  # a Unicode escape in an identifier
+        ({"js": "new Image().src = '/x'"}, "timeline_js may only"),
+        ({"js": "document.createElement('iframe')"}, "timeline_js may only"),
+        ({"js": "eval('1')"}, "timeline_js may only"),
+        ({"js": "Function('return 1')()"}, "timeline_js may only"),
+        ({"js": "setTimeout('x()', 10)"}, "timeline_js may only"),
+    ],
+)
+def test_obfuscated_and_local_references_are_rejected(fragment, problem):
+    problems = html_media.unsafe_fragment_problems(**fragment)
+    assert any(problem in p for p in problems), problems
+
+
+def test_normal_design_fragments_with_assets_pass():
+    assert (
+        html_media.unsafe_fragment_problems(
+            css="#a { background: url('product.jpg') } @font-face { src: url(fonts/x.woff2) }",
+            body='<img srcset="product.jpg 1x, product-cutout.png 2x" src="product.jpg">'
+            '<a href="#top">Top</a><p data-start="0">Open 9am: chai &amp; samosas</p>',
+            js='enter("#hook", "pop", 0.2); words("#hook", 0.4); pulse("#cta", 3, 2);',
+        )
+        == []
+    )
 
 
 def test_normal_design_fragments_pass():
@@ -103,7 +147,11 @@ def test_templates_include_strict_csp():
         primary="#7B3F00", secondary="#F5DEB3", font="Poppins", seconds=2,
     )  # fmt: skip
     post = html_media.build_post_html(
-        css="", body="<p>Hi</p>", primary="#7B3F00", secondary="#F5DEB3", font="Poppins",
+        css="",
+        body="<p>Hi</p>",
+        primary="#7B3F00",
+        secondary="#F5DEB3",
+        font="Poppins",
     )
     assert 'http-equiv="Content-Security-Policy"' in reel
     assert "connect-src 'none'" in reel
@@ -113,6 +161,7 @@ def test_templates_include_strict_csp():
     assert "script-src 'none'" in post
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the wrapper is a /bin/sh script (Linux workers)")
 def test_offline_chrome_env_wraps_hyperframes_browser_and_restores():
     before = html_media._env().get("PRODUCER_HEADLESS_SHELL_PATH")
     with html_media._offline_chrome_env():
@@ -453,3 +502,44 @@ def test_reel_renderer_blocks_outbound_network_and_loopback_beacons(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- Render sandbox (M6, M7) ------------------------------------------------------------------
+
+
+def test_job_server_serves_only_the_job_folder(tmp_path):
+    from worker.renderers import sandbox
+
+    job = tmp_path / "job"
+    job.mkdir()
+    (job / "product.jpg").write_bytes(b"photo")
+    (tmp_path / "secret.txt").write_text("secret")
+    with sandbox.serve_job(job) as base:
+        assert httpx.get(base + "product.jpg").content == b"photo"
+        outside = str(tmp_path / "secret.txt").replace("\\", "/").split(":", 1)[-1]
+        for path in ("../secret.txt", "%2e%2e/secret.txt", outside.lstrip("/"), ""):
+            response = httpx.get(base + path, follow_redirects=True)
+            assert response.status_code == 404 and b"secret" not in response.content, path
+
+
+@needs_chrome
+def test_post_render_cannot_read_files_outside_its_job(tmp_path):
+    from PIL import Image
+
+    Image.new("RGB", (100, 100), (255, 0, 0)).save(tmp_path / "secret.png")  # outside
+    job = tmp_path / "job"
+    job.mkdir()
+    Image.new("RGB", (100, 100), (0, 0, 255)).save(job / "product.png")
+    absolute = "/" + str(tmp_path / "secret.png").replace("\\", "/").split(":", 1)[-1].lstrip("/")
+    (job / "index.html").write_text(html_media.build_post_html(
+        css="img { position: absolute; width: 300px; height: 300px }",
+        body=f'<img src="{absolute}" style="left:0;top:0"><img src="../secret.png" '
+        'style="left:400px;top:0"><img src="product.png" style="left:0;top:500px">',
+        primary="#FFFFFF", secondary="#000000", font="Poppins",
+    ), encoding="utf-8")  # fmt: skip
+    shot = html_media.render_post(job, tmp_path / "out.png")
+    with Image.open(shot) as image:
+        rgb = image.convert("RGB")
+        assert rgb.getpixel((150, 150)) != (255, 0, 0)  # absolute path: not read
+        assert rgb.getpixel((550, 150)) != (255, 0, 0)  # ../ traversal: not read
+        assert rgb.getpixel((150, 650)) == (0, 0, 255)  # its own photo still loads (CSP)

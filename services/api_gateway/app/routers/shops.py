@@ -7,6 +7,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile, status
+from pydantic import AfterValidator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -20,6 +21,7 @@ from common.schemas import (
     ShopCreate,
     ShopResponse,
     ShopUpdate,
+    check_text,
 )
 from common.storage import Storage, logo_key, product_image_key
 
@@ -27,6 +29,10 @@ router = APIRouter(prefix="/shops", tags=["shops"])
 log = get_logger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _optional_text(value: str | None) -> str | None:
+    return None if value is None else check_text(value)
 
 
 def sniff_image(data: bytes) -> tuple[str, str] | None:
@@ -159,8 +165,8 @@ async def upload_asset(
     session: DbSession,
     storage: StorageDep,
     file: Annotated[UploadFile, File(description="Product photo (JPEG, PNG or WebP)")],
-    title: Annotated[str, Form(min_length=1, max_length=160)],
-    discount: Annotated[str | None, Form(max_length=160)] = None,
+    title: Annotated[str, AfterValidator(check_text), Form(min_length=1, max_length=160)],
+    discount: Annotated[str | None, AfterValidator(_optional_text), Form(max_length=160)] = None,
 ) -> AssetResponse:
     await get_shop_or_404(session, shop_id)
     bind_context(shop_id=str(shop_id))

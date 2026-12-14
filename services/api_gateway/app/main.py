@@ -9,10 +9,13 @@ Interactive API docs: http://localhost:8000/api/v1/docs
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from app.middleware import BodySizeLimitMiddleware, install_request_logging
-from app.routers import campaigns, health, shops
+from app.routers import campaigns, health, presets, shops
 from common.db import get_async_engine
 from common.logger import configure_logging, get_logger
 from common.settings import get_settings
@@ -55,6 +58,28 @@ app = FastAPI(
 # and access logs, while still blocking large bodies before FastAPI buffers/parses them.
 app.add_middleware(BodySizeLimitMiddleware)
 install_request_logging(app)
+
+
+def _utf8_safe(value: object) -> object:
+    r"""Strings that UTF-8 cannot encode (a lone surrogate, sent as JSON "\ud800") with
+    the bad code points escaped, so they can be echoed back in an error."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        return {k: _utf8_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_utf8_safe(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    # FastAPI's own handler echoes each bad input back. When that input is unencodable
+    # text, building the 422 itself crashed and the client got a 500 (finding M2).
+    return JSONResponse(
+        status_code=422, content={"detail": _utf8_safe(jsonable_encoder(exc.errors()))}
+    )
+
 
 app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(shops.router, prefix=API_PREFIX)

@@ -184,8 +184,9 @@ and migrations drift apart.
 * **API image vs worker image:** the API publishes tasks by name (`send_task`) and never imports
   `worker`, so `Dockerfile.api` needs only `libs/common` + `services/api_gateway`. Start command:
   `uvicorn app.main:app --host 0.0.0.0 --port 8000` (the app writes its own JSON access log).
-  Probes: liveness `GET /api/v1/healthz`, readiness `GET /api/v1/readyz` (503 while Postgres, Redis or
-  MinIO is unreachable).
+  Probes: liveness `GET /api/v1/healthz`, readiness `GET /api/v1/readyz` (503 only while Postgres is
+  down; with Redis or MinIO down it answers 200 `"degraded"`, as only drafting and uploads need
+  them, so a blip there no longer takes every API pod out of the Service).
 * **Worker image:** command `celery -A worker.celery_app worker -Q campaigns --concurrency=1`
   (workdir = the directory containing the `worker` package). It needs `ffmpeg`/`ffprobe` on `PATH` (or
   `FFMPEG_BINARY`) and a writable `RENDER_SCRATCH_DIR` (default: the system temp dir, e.g. `/tmp`).

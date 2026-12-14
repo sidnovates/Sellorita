@@ -27,8 +27,8 @@ log = get_logger("app.access")
 _QUIET_PATHS = frozenset({"/api/v1/healthz", "/api/v1/readyz"})
 
 # Cap bodies before JSON/multipart parsing so one large request cannot OOM the 512Mi pod.
-DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024   # 1 MiB for JSON/form endpoints
-UPLOAD_MAX_BODY_BYTES = 12 * 1024 * 1024   # 12 MiB for 10 MB image uploads + multipart headers
+DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB for JSON/form endpoints
+UPLOAD_MAX_BODY_BYTES = 12 * 1024 * 1024  # 12 MiB for 10 MB image uploads + multipart headers
 _UPLOAD_PATH = re.compile(r"^/api/v1/shops/[^/]+/assets$")
 
 
@@ -127,6 +127,13 @@ def route_template(scope: dict) -> str:
     return template
 
 
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",  # never guess a JSON reply is HTML
+    "X-Frame-Options": "DENY",  # no page may frame the API (clickjacking)
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
+
+
 def install_request_logging(app: FastAPI) -> None:
     @app.middleware("http")
     async def request_logging(request: Request, call_next) -> Response:
@@ -160,5 +167,9 @@ def install_request_logging(app: FastAPI) -> None:
             log.info("http_request", **fields)
 
         response.headers["X-Request-ID"] = request_id
+        # The API is reached directly through the K8s ingress (not via the frontend's
+        # nginx), so it sets its own browser-safety headers. No CSP here: the
+        # interactive docs (/api/v1/docs) load Swagger UI from a CDN.
+        response.headers.update(SECURITY_HEADERS)
         clear_context()
         return response

@@ -10,7 +10,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal, NotRequired, Required, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # --- Enums (stored as strings in PostgreSQL, sent as strings over the API) -------------
 
@@ -150,12 +150,42 @@ class CampaignState(TypedDict, total=False):
 # --- REST API schemas (DESIGN.md section 5) ------------------------------------------------
 
 HexColor = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$", examples=["#7B3F00"])]
+
+
+def check_text(value: str) -> str:
+    """PostgreSQL text cannot hold NUL bytes, and UTF-8 cannot encode a lone surrogate
+    (half an emoji, e.g. JSON "\\ud800"). Both used to reach commit() and turn into an
+    HTTP 500; raising here makes FastAPI answer 422 with the field's name instead."""
+    if "\x00" in value:
+        raise ValueError("must not contain NUL characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("must be valid Unicode text (no unpaired surrogates)") from exc
+    return value
+
+
+class ApiInput(BaseModel):
+    """Base for request bodies: every string (also inside lists) must be storable text."""
+
+    @field_validator("*", mode="after")
+    @classmethod
+    def _storable_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            return check_text(value)
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    check_text(item)
+        return value
+
+
 FontPairingId = Literal[
     "friendly", "premium", "playful", "bold", "modern", "traditional", "custom"
 ]  # common/brand_presets.py FONT_PAIRINGS + CUSTOM_PAIRING (a test keeps them in sync)
 
 
-class ShopCreate(BaseModel):
+class ShopCreate(ApiInput):
     name: str = Field(min_length=1, max_length=120)
     category: str = Field(min_length=1, max_length=60, examples=["cafe"])
     city: str = Field(min_length=1, max_length=80, examples=["Bengaluru"])
@@ -167,7 +197,7 @@ class ShopCreate(BaseModel):
     schedule_frequency: ScheduleFrequency = ScheduleFrequency.DAILY
 
 
-class ShopUpdate(BaseModel):
+class ShopUpdate(ApiInput):
     """PATCH body: only the fields sent are changed (`model_dump(exclude_unset=True)`)."""
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -216,7 +246,7 @@ class ShopResponse(BaseModel):
 OWNER_NOTE_LIMIT = 300
 
 
-class CampaignGenerateRequest(BaseModel):
+class CampaignGenerateRequest(ApiInput):
     shop_id: uuid.UUID
     format: CampaignFormat
     product_id: uuid.UUID | None = Field(
@@ -233,11 +263,11 @@ class CampaignQueuedResponse(BaseModel):
     status: CampaignStatus
 
 
-class CampaignVariantRequest(BaseModel):
+class CampaignVariantRequest(ApiInput):
     key: str = Field(description="One of the campaign's variant_keys")
 
 
-class CampaignUpdate(BaseModel):
+class CampaignUpdate(ApiInput):
     """Reviewer edits before approval. Only the fields sent are changed."""
 
     caption: str | None = Field(default=None, min_length=1, max_length=CAPTION_LIMIT)
@@ -246,7 +276,7 @@ class CampaignUpdate(BaseModel):
     )
 
 
-class CampaignReviewRequest(BaseModel):
+class CampaignReviewRequest(ApiInput):
     note: str | None = Field(default=None, max_length=500)
 
 

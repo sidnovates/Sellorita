@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import html
 import json
 import os
 import re
@@ -47,7 +48,7 @@ from pathlib import Path
 from common.logger import get_logger
 from common.settings import get_settings
 from common.storage import get_storage
-from worker.renderers import fonts
+from worker.renderers import fonts, sandbox
 from worker.renderers.mock_media import RenderError, probe
 from worker.renderers.photo import (
     PreparedLogo,
@@ -66,7 +67,7 @@ FALLBACK_FONTS = "sans-serif"  # generic only: see FALLBACKS in fonts.py
 # --- 1. Checking LLM fragments ------------------------------------------------------------
 
 _URL = re.compile(
-    r"\b(?:https?|wss?|ftp|file):"  # absolute URLs
+    r"\b(?:https?|wss?|ftp|file|javascript|vbscript):"  # absolute URLs and script schemes
     r"|(?:src|href|action)\s*=\s*['\"]?//|url\(\s*['\"]?//",  # protocol-relative ones
     re.I,
 )
@@ -74,17 +75,89 @@ _NETWORK_JS = re.compile(
     r"\b(?:fetch|importScripts|import)\s*\(|XMLHttpRequest|WebSocket|EventSource|sendBeacon"
     r"|\bwindow\.open\b|\blocation\s*=|document\.cookie"
 )
+# Ways to build or load code and URLs at run time, which no regex can follow. None is
+# needed to animate a Reel, so they are refused outright.
+_DYNAMIC_JS = re.compile(
+    r"\beval\s*\(|\bFunction\s*\(|\bset(?:Timeout|Interval)\s*\(|\bnew\s+(?:Image|Worker)\b"
+    r"|\bdocument\s*\.\s*(?:write|createElement|createElementNS|domain)\b"
+    r"|\.\s*(?:src|href|srcdoc|innerHTML|outerHTML)\s*=|\bpostMessage\b|\blocation\b"
+    r"|\b(?:window|globalThis|self|document|top|parent|frames)\s*\["  # computed globals
+    r"|\[\s*['\"`][^'\"`]*['\"`]\s*\+"  # obj["fe" + "tch"]
+)
 _MARKUP_TAG = re.compile(
     r"<\s*/?\s*(?:script|style|link|meta|base|iframe|frame|object|embed|html|head|body)\b", re.I
 )
+# Attributes and CSS that load a resource. Their values must be one of the job's files.
+_URL_ATTR = re.compile(
+    r"\b(?:src|href|xlink:href|poster|srcset|data|background|action|formaction|ping"
+    r"|manifest|lowsrc|dynsrc|longdesc|cite)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))",
+    re.I,
+)
+_CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I | re.S)
+_SAFE_REF = re.compile(r"^(?:#[\w-]*|[\w][\w.-]*(?:/[\w][\w.-]*)*)$")  # "product.jpg", "#x"
+_CSS_ESCAPE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?|\\(.)", re.S)
+_JS_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})")
+
+
+def _char(code: str) -> str:
+    value = int(code, 16)
+    return chr(value) if 0 < value <= 0x10FFFF and not 0xD800 <= value <= 0xDFFF else ""
+
+
+def _decoded(text: str, *, js: bool = False) -> str:
+    r"""The text as the browser reads it, so `&#104;ttps://`, `\68 ttp://` and
+    `fetch(` are caught: HTML entities, then CSS escapes (CSS and HTML) or JS
+    escapes (JS). One kind each: a CSS pass would eat the backslash of `f`."""
+    text = html.unescape(text)
+    if js:
+        return _JS_ESCAPE.sub(lambda m: _char(next(g for g in m.groups() if g)), text)
+    return _CSS_ESCAPE.sub(lambda m: _char(m.group(1)) if m.group(1) else m.group(2), text)
+
+
+def _compact(text: str) -> str:
+    """Browsers ignore tabs, newlines and control characters inside a URL scheme
+    (`ht\tp://` works): drop them before looking for one."""
+    return re.sub(r"[\s\x00-\x1f\x7f]+", "", text)
+
+
+def _bad_refs(body: str, css: str) -> list[str]:
+    """URL-bearing attributes and CSS url()s that are not a plain file of the job
+    (absolute paths, `..`, schemes like data: or javascript:, backslashes)."""
+    refs = [next(g for g in m.groups() if g is not None) for m in _URL_ATTR.finditer(body)]
+    refs += [m.group(2) for m in _CSS_URL.finditer(css + body)]
+    bad = []
+    for ref in refs:
+        for candidate in (part.strip().split(" ")[0] for part in ref.split(",")):  # srcset
+            candidate = _compact(candidate)
+            if candidate and (not _SAFE_REF.match(candidate) or ".." in candidate):
+                bad.append(candidate[:60])
+    return bad
 
 
 def unsafe_fragment_problems(*, css: str = "", body: str = "", js: str = "") -> list[str]:
+    """Problems with LLM-written fragments, sent back to the model as a repair turn.
+
+    A filter of patterns can always be dodged, so this is the friendly first layer: it
+    tells the model what to fix. The hard stops are the page's Content-Security-Policy
+    and the offline, job-folder-only browser (sandbox.py)."""
+    css, body, js = _decoded(css), _decoded(body), _decoded(js, js=True)
     problems: list[str] = []
-    if any(_URL.search(part) for part in (css, body, js)):
+    if any(_URL.search(part) or _URL.search(_compact(part)) for part in (css, body, js)):
         problems.append("external URLs are not allowed; use only the local files provided")
+    if bad := _bad_refs(body, css):
+        problems.append(
+            "only the provided file names may be referenced (no paths, '..' or schemes): "
+            + ", ".join(sorted(set(bad))[:3])
+        )
+    if re.search(r"image-set\s*\(", css + body, re.I):
+        problems.append("image-set() is not allowed; use url() with a provided file name")
     if _NETWORK_JS.search(js) or _NETWORK_JS.search(body):
         problems.append("network or navigation APIs (fetch, XMLHttpRequest, ...) are not allowed")
+    if _DYNAMIC_JS.search(js) or _DYNAMIC_JS.search(_compact(js)):
+        problems.append(
+            "timeline_js may only animate with the presets or tl calls: no eval, Function, "
+            "timers, createElement, new Image, src/innerHTML assignments or computed names"
+        )
     if _MARKUP_TAG.search(body):
         problems.append("body must not contain <script>, <style>, <link> or document tags")
     if re.search(r"</\s*style|@import", css, re.I):
@@ -167,23 +240,9 @@ PRESET_CALL = re.compile(r"\b(?:tl\.|enter\(|exit\(|words\(|pulse\(|kenburns\(|f
 
 
 def _csp_meta(*, allow_scripts: bool) -> str:
-    # Even if a fragment bypasses regex checks, CSP stops the browser from making
-    # outbound fetch/XHR/WebSocket/beacon or external asset requests (including to 127.0.0.1).
-    script_src = "'self' 'unsafe-inline'" if allow_scripts else "'none'"
-    policy = (
-        f"default-src 'self' data: blob:; "
-        f"script-src {script_src}; "
-        "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob:; "
-        "font-src 'self' data:; "
-        "connect-src 'none'; "
-        "media-src 'self' data: blob:; "
-        "frame-src 'none'; "
-        "object-src 'none'; "
-        "base-uri 'none'; "
-        "form-action 'none';"
-    )
-    return f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
+    # Even if a fragment slips past the checks above, the browser enforces this: no
+    # outbound requests of any kind, only files from the job folder (see sandbox.py).
+    return sandbox.csp_meta(allow_scripts=allow_scripts)
 
 
 def build_reel_html(
@@ -291,7 +350,15 @@ def _env() -> dict[str, str]:
 
 @contextlib.contextmanager
 def _offline_chrome_env() -> Iterator[None]:
-    """Point HyperFrames' browser path at a wrapper that disables DNS & non-localhost IPs."""
+    """Point HyperFrames' browser path at a wrapper that disables DNS & non-localhost IPs.
+
+    The wrapper is a /bin/sh script, so this layer exists where workers run (Linux). On a
+    Windows dev machine Node cannot spawn it (ENOENT), which broke every local Reel; there
+    the page's CSP (connect-src 'none', same-origin files only) is the network guard."""
+    if os.name != "posix":
+        log.info("offline_chrome_wrapper_skipped", reason="not a POSIX system; CSP still applies")
+        yield
+        return
     chrome = (
         os.environ.get("PRODUCER_HEADLESS_SHELL_PATH")
         or shutil.which(get_settings().chrome_binary)
@@ -379,20 +446,21 @@ def render_reel(job_dir: Path, out_path: Path) -> Path:
 
 def render_post(job_dir: Path, out_path: Path) -> Path:
     width, height = POST_SIZE
-    result = _run(
-        [
-            get_settings().chrome_binary, "--headless", "--no-sandbox", "--disable-gpu",
-            "--hide-scrollbars", "--force-device-scale-factor=1",
-            f"--window-size={width},{height}",
-            # Let images and fonts load before the screenshot (virtual time, so fast).
-            "--virtual-time-budget=3000",
-            # Defence in depth: no host name resolves and non-file/raw-IP traffic is blocked.
-            "--host-resolver-rules=MAP * ~NOTFOUND",
-            "--proxy-server=http://127.0.0.1:0",
-            f"--screenshot={out_path}",
-            (job_dir / "index.html").as_uri(),
-        ]
-    )  # fmt: skip
+    # Served over loopback HTTP, not opened as file://: a page could otherwise read any
+    # file in the pod into the screenshot (sandbox.py).
+    with sandbox.serve_job(job_dir) as base:
+        result = _run(
+            [
+                get_settings().chrome_binary, "--headless", "--no-sandbox", "--disable-gpu",
+                "--hide-scrollbars", "--force-device-scale-factor=1",
+                f"--window-size={width},{height}",
+                # Let images and fonts load before the screenshot (virtual time, so fast).
+                "--virtual-time-budget=3000",
+                *sandbox.OFFLINE_FLAGS,
+                f"--screenshot={out_path}",
+                base + "index.html",
+            ]
+        )  # fmt: skip
     if result.returncode != 0:
         raise RenderError(f"chrome exited {result.returncode}: {_tail(result)}")
     _check_output(out_path, POST_SIZE)
