@@ -17,8 +17,8 @@ data:
   # Toggle here in one place: "false" uses the real LLM + HyperFrames/Chrome (requires
   # LLM_API_KEY in Vault); "true" skips LLM/browser calls (set MOCK_LLM_LATENCY_SECONDS
   # e.g. to "15" when load-testing KEDA queue build-up).
-  MOCK_MODE: "true"
-  MOCK_LLM_LATENCY_SECONDS: "15"
+  MOCK_MODE: "false"
+  MOCK_LLM_LATENCY_SECONDS: "0"
   MOCK_QA_FAILURES: "0"
   MOCK_REEL_SECONDS: "3"
 
