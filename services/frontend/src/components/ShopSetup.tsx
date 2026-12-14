@@ -59,20 +59,33 @@ interface Props {
   shop: Shop | null; // null: create a new shop
   onSaved: (shop: Shop, created: boolean) => void;
   onError: (message: string) => void;
+  onMediaChange: () => void; // a logo/photo upload saved straight away: refresh the app's copy
 }
 
-export function ShopSetup({ shop, onSaved, onError }: Props) {
+export function ShopSetup({ shop, onSaved, onError, onMediaChange }: Props) {
   const [saved, setSaved] = useState<ShopInput>(shop ? pick(shop) : BLANK);
   const [form, setForm] = useState<ShopInput>(saved);
   const [saving, setSaving] = useState(false);
   const [presets, setPresets] = useState<BrandPresets | null>(null);
   const [logoUrl, setLogoUrl] = useState<string | null>(shop?.logo_url ?? null);
+  const [products, setProducts] = useState<Asset[]>(shop?.products ?? []);
   const set = <K extends keyof ShopInput>(key: K, value: ShopInput[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
 
   useEffect(() => {
     api.brandPresets().then(setPresets).catch(() => setPresets(null)); // the form still works
   }, []);
+
+  // Always show the server's current logo and photos (with fresh presigned URLs, which
+  // expire after an hour), not whatever copy of the shop the app loaded earlier.
+  const shopId = shop?.id;
+  useEffect(() => {
+    if (!shopId) return;
+    api.getShop(shopId).then((fresh) => {
+      setLogoUrl(fresh.logo_url);
+      setProducts(fresh.products);
+    }).catch(() => undefined); // keep what we have
+  }, [shopId]);
 
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
 
@@ -276,8 +289,10 @@ export function ShopSetup({ shop, onSaved, onError }: Props) {
           lead="Your logo sits next to your name; each post features one product, taking turns.">
           {shop ? (
             <>
-              <LogoField shop={shop} url={logoUrl} onChange={setLogoUrl} onError={onError} />
-              <Products shop={shop} onError={onError} />
+              <LogoField shop={shop} url={logoUrl} onError={onError}
+                onChange={(url) => { setLogoUrl(url); onMediaChange(); }} />
+              <Products shop={shop} products={products} onError={onError}
+                onAdded={(asset) => { setProducts((p) => [...p, asset]); onMediaChange(); }} />
             </>
           ) : (
             <p className="locked">Create your shop first (button below), then add your logo
@@ -474,8 +489,9 @@ function LogoField({ shop, url, onChange, onError }: {
   );
 }
 
-function Products({ shop, onError }: { shop: Shop; onError: (m: string) => void }) {
-  const [products, setProducts] = useState<Asset[]>(shop.products);
+function Products({ shop, products, onAdded, onError }: {
+  shop: Shop; products: Asset[]; onAdded: (asset: Asset) => void; onError: (m: string) => void;
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [discount, setDiscount] = useState("");
@@ -488,7 +504,7 @@ function Products({ shop, onError }: { shop: Shop; onError: (m: string) => void 
     setUploading(true);
     try {
       const asset = await api.uploadAsset(shop.id, file, title, discount);
-      setProducts((p) => [...p, asset]);
+      onAdded(asset);
       setFile(null);
       setTitle("");
       setDiscount("");

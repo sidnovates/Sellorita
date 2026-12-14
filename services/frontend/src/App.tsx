@@ -111,6 +111,7 @@ export function App() {
               if (created) go("shop", saved.id);
             }}
             onError={toast.show}
+            onMediaChange={refreshShops}
           />
         )}
         {shop && effectiveView === "proofs" && (
