@@ -24,11 +24,15 @@ from pathlib import Path
 from common.brand_presets import FONT_PAIRINGS
 
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+# Generic families only. HyperFrames' lint rejects any *named* family without an
+# @font-face it can see (font_family_without_font_face), and "Noto Serif" after a serif
+# headline font failed every Elegant/Traditional Reel. Generic names still let Chrome
+# fall back to an installed font (Noto via fontconfig) for glyphs the bundle lacks.
 FALLBACKS = {
-    "sans-serif": '"Liberation Sans", "Noto Sans", sans-serif',
-    "display": '"Liberation Sans", "Noto Sans", sans-serif',
-    "serif": '"Liberation Serif", "Noto Serif", serif',
-    "handwriting": '"Liberation Sans", "Noto Sans", sans-serif',
+    "sans-serif": "sans-serif",
+    "display": "sans-serif",
+    "serif": "serif",
+    "handwriting": "sans-serif",
 }
 # Condensed display faces read best in capitals, with tighter leading.
 UPPERCASE_DISPLAY = {"Anton", "Bebas Neue"}

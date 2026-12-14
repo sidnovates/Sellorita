@@ -39,6 +39,7 @@ from pathlib import Path
 from common.logger import get_logger
 from common.settings import get_settings
 from common.storage import get_storage
+from worker.renderers import fonts
 from worker.renderers.mock_media import RenderError, probe
 from worker.renderers.photo import (
     PreparedLogo,
@@ -52,7 +53,7 @@ log = get_logger(__name__)
 REEL_SIZE = (1080, 1920)
 POST_SIZE = (1080, 1080)
 COMPOSITION_ID = "reel"
-FALLBACK_FONTS = '"Liberation Sans", "Noto Sans", sans-serif'  # installed in the image
+FALLBACK_FONTS = "sans-serif"  # generic only: see FALLBACKS in fonts.py
 
 # --- 1. Checking LLM fragments ------------------------------------------------------------
 
@@ -88,10 +89,11 @@ def unsafe_fragment_problems(*, css: str = "", body: str = "", js: str = "") -> 
 
 
 def _font_stack(font: str) -> str:
-    # The shop's font name comes from user input and lands inside CSS: keep it to
-    # characters a font name needs, so it cannot close the declaration.
-    name = re.sub(r"[^A-Za-z0-9 \-]", "", font).strip()
-    return f'"{name}", {FALLBACK_FONTS}' if name else FALLBACK_FONTS
+    """Only a bundled family (staged with @font-face) may be named: HyperFrames' lint
+    fails a Reel for any other named family, and the shop's font name is user input
+    that must not reach the CSS anyway."""
+    family = fonts.bundled(font)
+    return fonts.stack(family) if family else FALLBACK_FONTS
 
 
 def _base_css(width: int, height: int, primary: str, secondary: str, font: str) -> str:

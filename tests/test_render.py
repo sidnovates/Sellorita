@@ -81,12 +81,20 @@ def test_reel_template_satisfies_the_hyperframes_contract():
     assert html.index("tl.set(") < html.index('window.__timelines["reel"] = tl')
 
 
-def test_font_name_cannot_break_out_of_css():
-    evil = 'Evil"; } body { x: url('
-    html = html_media.build_post_html(
-        css="", body="<p>x</p>", primary="#000000", secondary="#FFFFFF", font=evil
-    )
-    assert '"Evil  body  x url", "Liberation Sans"' in html
+def test_only_bundled_fonts_are_ever_named_in_css():
+    # User input never reaches the CSS, and HyperFrames' lint fails a Reel for any named
+    # family without an @font-face (it did for the "Noto Serif" fallback).
+    def stack(font: str) -> str:
+        html = html_media.build_post_html(
+            css="", body="<p>x</p>", primary="#000000", secondary="#FFFFFF", font=font
+        )
+        return re.search(r"--brand-font: ([^;]+);", html).group(1)
+
+    assert stack('Evil"; } body { x: url(') == "sans-serif"
+    assert stack("Comic Sans") == "sans-serif"
+    assert stack("playfair display") == '"Playfair Display", serif'
+    for family in fonts.bundled_families():
+        assert fonts.stack(family) in (f'"{family}", serif', f'"{family}", sans-serif')
 
 
 # --- HyperFrames lint parsing (subprocess faked) ----------------------------------------------
@@ -366,3 +374,34 @@ def test_real_hyperframes_render_is_a_vertical_h264(tmp_path):
         primary="#7B3F00", secondary="#F5DEB3", font="Poppins", seconds=2))  # fmt: skip
     out = html_media.render_reel(job, tmp_path / "reel.mp4")
     assert probe(out) == {"codec_name": "h264", "width": 1080, "height": 1920}
+
+
+def _reel_job(tmp_path: Path, name: str, layout: str, pairing: str) -> Path:
+    from common.brand_presets import FONT_PAIRINGS
+
+    job = tmp_path / name
+    job.mkdir()
+    html_media.stage_gsap(job)
+    preset = FONT_PAIRINGS[pairing]
+    pair = fonts.FontPair(preset.display, preset.body, preset.accent)
+    brand = templates.Brand("Chai Corner", Palette.from_brand("#4A1C40", "#F7B2BD"), pair,
+                            fonts.stage_fonts(job, pair.families), None)  # fmt: skip
+    copy = templates.ReelCopy("Rainy evening? Chai is ready", "Masala chai, 20% off", "Visit",
+                              emphasis="Chai", badge="20% OFF")  # fmt: skip
+    (job / "index.html").write_text(
+        templates.build_reel(layout, "brand", copy, brand, seconds=8), encoding="utf-8"
+    )
+    return job
+
+
+@needs_hyperframes
+def test_every_font_style_and_reel_layout_passes_hyperframes_lint(tmp_path):
+    """The real linter, not a fake: a Reel with the Elegant style once failed every time
+    because the serif fallback named "Noto Serif" without an @font-face."""
+    from common.brand_presets import FONT_PAIRINGS
+
+    cases = [("kinetic", pairing) for pairing in FONT_PAIRINGS]
+    cases += [(layout, "premium") for layout in templates.REEL_LAYOUTS if layout != "kinetic"]
+    for layout, pairing in cases:
+        job = _reel_job(tmp_path, f"{layout}-{pairing}", layout, pairing)
+        assert html_media.lint_composition(job) == [], (layout, pairing)

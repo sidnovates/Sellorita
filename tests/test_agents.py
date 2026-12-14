@@ -660,7 +660,7 @@ def test_freeform_mode_renders_llm_html_with_local_photo(
     job = seen[0]
     assert job["files"] == ["fonts", "index.html", "product.jpg"]
     assert POST["body"] in job["html"] and "--brand-primary: #7B3F00" in job["html"]
-    assert '"Poppins", "Liberation Sans"' in job["html"]  # bundled font, loaded locally
+    assert '"Poppins", sans-serif' in job["html"]  # bundled font, loaded locally
     assert "Product photo file: product.jpg" in fake_llm.user_prompt("PostDesignOut")
 
 
