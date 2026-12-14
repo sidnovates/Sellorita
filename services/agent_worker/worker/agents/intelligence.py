@@ -215,6 +215,7 @@ def brand_agent(state: CampaignState) -> dict:
             "offer": offer,
             "asset_keys": [p.minio_image_key for p in products],
             "logo_key": shop.logo_minio_key,
+            "font_pairing": shop.font_pairing,
             "category": shop.category,
             "city": shop.city,
             "tone": shop.tone,

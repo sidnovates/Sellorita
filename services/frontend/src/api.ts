@@ -31,6 +31,7 @@ export interface Shop {
   brand_secondary_color: string;
   brand_font: string;
   tone: string;
+  font_pairing: string | null; // a BrandPresets font pairing id, or "custom"
   logo_minio_key: string | null;
   logo_url: string | null;
   schedule_frequency: ScheduleFrequency;
@@ -41,6 +42,30 @@ export interface Shop {
 export type ShopInput = Omit<
   Shop, "id" | "created_at" | "products" | "logo_minio_key" | "logo_url"
 >;
+
+export interface FontPairing {
+  id: string;
+  label: string;
+  display: string;
+  body: string;
+  accent: string | null;
+  description: string;
+}
+
+export interface BrandPalette {
+  name: string;
+  primary: string;
+  secondary: string;
+  suits: string[]; // category keywords it is recommended for
+}
+
+export interface BrandPresets {
+  font_pairings: FontPairing[];
+  headline_fonts: string[];
+  palettes: BrandPalette[];
+  tones: { id: string; description: string }[];
+  categories: string[];
+}
 
 export interface Campaign {
   id: string;
@@ -115,6 +140,7 @@ async function errorMessage(response: Response): Promise<string> {
 const json = (body: unknown) => JSON.stringify(body);
 
 export const api = {
+  brandPresets: () => request<BrandPresets>("/brand-presets"),
   listShops: () => request<Shop[]>("/shops"),
   getShop: (id: string) => request<Shop>(`/shops/${id}`),
   createShop: (body: ShopInput) => request<Shop>("/shops", { method: "POST", body: json(body) }),

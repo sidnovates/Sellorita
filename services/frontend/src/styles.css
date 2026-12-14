@@ -771,6 +771,7 @@ textarea {
 .row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  align-items: start; /* a hint under one field must not push the other's input down */
   gap: 16px;
 }
 
@@ -846,18 +847,201 @@ textarea {
 }
 
 /* Brand preview: the shop's colours as a tiny proof */
-.brand-preview {
-  border-radius: var(--r-md);
-  padding: 20px;
-  min-height: 120px;
-  display: grid;
-  align-content: end;
-  gap: 4px;
+.hint-warn {
+  color: var(--stamp-rejected);
 }
 
-.brand-preview strong {
-  font-size: 22px;
-  line-height: 1.1;
+/* Quick-pick chips (categories, tones) */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chips-label {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-right: 2px;
+}
+
+.chip {
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--ink-3);
+}
+
+.chip.chosen {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+/* Recommended colour palettes */
+.palettes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+}
+
+.palette {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding: 8px;
+  border: 1.5px solid var(--rule);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.palette:hover,
+.pairing:hover {
+  border-color: var(--rule-strong);
+}
+
+.palette.chosen,
+.pairing.chosen {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.swatch {
+  width: 100%;
+  height: 34px;
+  border-radius: var(--r-sm);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 8px;
+  outline: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.swatch span {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  outline: 2px solid rgba(255, 255, 255, 0.5);
+}
+
+.palette-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.palette-tag {
+  font-size: 10px;
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--stamp-approved);
+}
+
+/* Font pairing cards */
+.pairings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+
+.pairing {
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+  border: 1.5px solid var(--rule);
+  border-radius: var(--r-md);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pairing-sample {
+  font-size: 26px;
+}
+
+.pairing-body {
+  font-size: 13px;
+  color: var(--ink-2);
+  margin-bottom: 6px;
+}
+
+.pairing-label {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.pairing-desc {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.35;
+}
+
+.font-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.font-option {
+  border: 1.5px solid var(--rule);
+  border-radius: var(--r-sm);
+  background: var(--paper);
+  padding: 6px 12px;
+  font-size: 18px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.font-option.chosen {
+  border-color: var(--ink);
+}
+
+/* Live post sketch in the shop's colours and fonts */
+.post-preview {
+  aspect-ratio: 1;
+  border-radius: var(--r-md);
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.post-preview strong {
+  font-size: 34px;
+  text-wrap: balance;
+}
+
+.post-preview-shop {
+  align-self: start;
+  font-size: 11px;
+  font-weight: 800 !important;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  margin-bottom: auto;
+}
+
+.post-preview-cta {
+  margin-top: 6px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 800 !important;
 }
 
 /* Layout options under a post proof */

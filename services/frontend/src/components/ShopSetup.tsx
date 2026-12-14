@@ -1,20 +1,16 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
-import { api, type Asset, type ScheduleFrequency, type Shop, type ShopInput } from "../api";
+import {
+  api, type Asset, type BrandPalette, type BrandPresets, type FontPairing, type ScheduleFrequency,
+  type Shop, type ShopInput,
+} from "../api";
+import { bodyStyle, contrast, headlineStyle, readableOn } from "../brandFonts";
 
 const FREQUENCIES: { value: ScheduleFrequency; label: string }[] = [
   { value: "DAILY", label: "Daily" },
   { value: "TWICE_WEEKLY", label: "2× a week" },
   { value: "THRICE_WEEKLY", label: "3× a week" },
 ];
-
-// Fonts the worker bundles (worker/assets/fonts); any other name falls back to a
-// pairing chosen by tone. Tones are suggestions: the worker matches keywords.
-const BUNDLED_FONTS = [
-  "Poppins", "Inter", "Montserrat", "Nunito", "Space Grotesk", "Baloo 2", "Anton",
-  "Bebas Neue", "Playfair Display", "DM Serif Display", "Caveat",
-];
-const TONES = ["friendly", "premium", "playful", "bold", "modern", "traditional"];
 
 const BLANK: ShopInput = {
   name: "",
@@ -24,14 +20,31 @@ const BLANK: ShopInput = {
   brand_secondary_color: "#F5DEB3",
   brand_font: "Poppins",
   tone: "friendly",
+  font_pairing: "friendly",
   schedule_frequency: "DAILY",
 };
 
 function pick(shop: Shop): ShopInput {
   const { name, category, city, brand_primary_color, brand_secondary_color, brand_font, tone,
-    schedule_frequency } = shop; // prettier-ignore
+    font_pairing, schedule_frequency } = shop; // prettier-ignore
   return { name, category, city, brand_primary_color, brand_secondary_color, brand_font, tone,
-    schedule_frequency }; // prettier-ignore
+    font_pairing, schedule_frequency }; // prettier-ignore
+}
+
+/** Palettes recommended for this kind of shop first, then the rest. */
+function rankPalettes(palettes: BrandPalette[], category: string) {
+  const words = category.toLowerCase();
+  const fits = (p: BrandPalette) => !!words && p.suits.some((s) => words.includes(s) || s.includes(words));
+  return [...palettes.filter(fits).map((p) => ({ ...p, suggested: true })),
+    ...palettes.filter((p) => !fits(p)).map((p) => ({ ...p, suggested: false }))]; // prettier-ignore
+}
+
+/** The fonts a post will use, as the worker picks them (fonts.py pick_fonts). */
+function resolveFonts(form: ShopInput, presets: BrandPresets | null): FontPairing {
+  const preset = presets?.font_pairings.find((p) => p.id === form.font_pairing);
+  if (preset) return preset;
+  return { id: "custom", label: "Custom", display: form.brand_font || "Poppins", body: "Nunito",
+    accent: null, description: "" }; // prettier-ignore
 }
 
 interface Props {
@@ -43,8 +56,13 @@ interface Props {
 export function ShopSetup({ shop, onSaved, onError }: Props) {
   const [form, setForm] = useState<ShopInput>(shop ? pick(shop) : BLANK);
   const [saving, setSaving] = useState(false);
+  const [presets, setPresets] = useState<BrandPresets | null>(null);
   const set = <K extends keyof ShopInput>(key: K, value: ShopInput[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
+
+  useEffect(() => {
+    api.brandPresets().then(setPresets).catch(() => setPresets(null)); // the form still works
+  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -59,6 +77,11 @@ export function ShopSetup({ shop, onSaved, onError }: Props) {
     }
   }
 
+  const fonts = resolveFonts(form, presets);
+  const palettes = presets ? rankPalettes(presets.palettes, form.category) : [];
+  const closeColours = contrast(form.brand_primary_color, form.brand_secondary_color) < 3;
+  const toneHint = presets?.tones.find((t) => form.tone.toLowerCase().includes(t.id));
+
   return (
     <div className="setup">
       <form className="panel" onSubmit={submit}>
@@ -69,48 +92,144 @@ export function ShopSetup({ shop, onSaved, onError }: Props) {
           <label className="field">
             <span className="label">Name</span>
             <input className="input" required maxLength={120} value={form.name}
-              onChange={(e) => set("name", e.target.value)} placeholder="Chai Corner" />
+              onChange={(e) => set("name", e.target.value)} placeholder="e.g. Chai Corner" />
+            <span className="hint">Exactly as customers know it: it appears on every post.</span>
           </label>
           <div className="row">
             <label className="field">
               <span className="label">What you sell</span>
               <input className="input" required maxLength={60} value={form.category}
-                onChange={(e) => set("category", e.target.value)} placeholder="cafe" />
+                onChange={(e) => set("category", e.target.value)} placeholder="e.g. cafe" />
             </label>
             <label className="field">
               <span className="label">City</span>
               <input className="input" required maxLength={80} value={form.city}
-                onChange={(e) => set("city", e.target.value)} placeholder="Bengaluru" />
+                onChange={(e) => set("city", e.target.value)} placeholder="e.g. Bengaluru" />
+              <span className="hint">For local weather and news in your posts.</span>
             </label>
           </div>
+          {presets && (
+            <Chips label="Pick one or type your own" options={presets.categories}
+              selected={form.category} onPick={(c) => set("category", c)} />
+          )}
         </div>
 
         <div className="section">
-          <span className="section-title">Brand</span>
+          <span className="section-title">Colours</span>
+          {palettes.length > 0 && (
+            <div className="field">
+              <span className="label">Recommended palettes</span>
+              <span className="hint">
+                {form.category ? `Suggested ones for a ${form.category} come first. ` : ""}
+                Tap one, or set your own colours below.
+              </span>
+              <div className="palettes" role="radiogroup" aria-label="Colour palettes">
+                {palettes.map((p) => {
+                  const chosen = p.primary === form.brand_primary_color &&
+                    p.secondary === form.brand_secondary_color; // prettier-ignore
+                  return (
+                    <button key={p.name} type="button" role="radio" aria-checked={chosen}
+                      className={`palette${chosen ? " chosen" : ""}`}
+                      onClick={() => setForm((f) => ({ ...f, brand_primary_color: p.primary,
+                        brand_secondary_color: p.secondary }))}>
+                      <span className="swatch" style={{ background: p.primary }}>
+                        <span style={{ background: p.secondary }} />
+                      </span>
+                      <span className="palette-name">{p.name}</span>
+                      {p.suggested && <span className="palette-tag">Suggested</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="row">
             <ColorField label="Main colour" value={form.brand_primary_color}
               onChange={(v) => set("brand_primary_color", v)} />
             <ColorField label="Accent colour" value={form.brand_secondary_color}
               onChange={(v) => set("brand_secondary_color", v)} />
           </div>
-          <div className="row">
+          <span className={`hint${closeColours ? " hint-warn" : ""}`}>
+            {closeColours
+              ? "These two colours are too close: badges and buttons would be hard to read. "
+                + "We'll lighten or darken the accent for you, or pick a palette above."
+              : "Main colour fills the background; the accent is for offers, buttons and "
+                + "highlighted words."}
+          </span>
+        </div>
+
+        <div className="section">
+          <span className="section-title">Fonts</span>
+          {presets ? (
+            <>
+              <span className="hint">Each style pairs a headline font with an easy-to-read
+                body font. Pick the one that sounds like your shop.
+                {form.font_pairing ? "" : " (None picked yet: fonts follow your tone of voice.)"}
+              </span>
+              <div className="pairings" role="radiogroup" aria-label="Font style">
+                {[...presets.font_pairings, null].map((p) => {
+                  const id = p?.id ?? "custom";
+                  const chosen = (form.font_pairing ?? "") === id;
+                  const display = p?.display ?? form.brand_font;
+                  return (
+                    <button key={id} type="button" role="radio" aria-checked={chosen}
+                      aria-label={`${p?.label ?? "Choose my own"} font style`}
+                      className={`pairing${chosen ? " chosen" : ""}`}
+                      onClick={() => setForm((f) => ({ ...f, font_pairing: id,
+                        brand_font: p?.display ?? f.brand_font }))}>
+                      <span className="pairing-sample" style={headlineStyle(display)}>
+                        Fresh today
+                      </span>
+                      <span className="pairing-body" style={bodyStyle(p?.body ?? "Nunito")}>
+                        Hot chai and samosas, all evening.
+                      </span>
+                      <span className="pairing-label">{p?.label ?? "Choose my own"}</span>
+                      <span className="pairing-desc">
+                        {p?.description ?? "Pick the headline font yourself."}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {form.font_pairing === "custom" && (
+                <div className="field">
+                  <span className="label">Headline font</span>
+                  <div className="font-list" role="radiogroup" aria-label="Headline font">
+                    {presets.headline_fonts.map((f) => (
+                      <button key={f} type="button" role="radio" aria-checked={form.brand_font === f}
+                        className={`font-option${form.brand_font === f ? " chosen" : ""}`}
+                        style={headlineStyle(f)} onClick={() => set("brand_font", f)}>
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
             <label className="field">
-              <span className="label">Font</span>
-              <input className="input" maxLength={60} value={form.brand_font} list="font-options"
-                onChange={(e) => set("brand_font", e.target.value)} />
-              <datalist id="font-options">
-                {BUNDLED_FONTS.map((f) => <option key={f} value={f} />)}
-              </datalist>
+              <span className="label">Headline font</span>
+              <input className="input" maxLength={60} value={form.brand_font}
+                onChange={(e) => set("brand_font", e.target.value)} placeholder="e.g. Poppins" />
             </label>
-            <label className="field">
-              <span className="label">Tone of voice</span>
-              <input className="input" maxLength={60} value={form.tone} list="tone-options"
-                onChange={(e) => set("tone", e.target.value)} placeholder="friendly, witty" />
-              <datalist id="tone-options">
-                {TONES.map((t) => <option key={t} value={t} />)}
-              </datalist>
-            </label>
-          </div>
+          )}
+        </div>
+
+        <div className="section">
+          <span className="section-title">Voice</span>
+          <label className="field">
+            <span className="label">Tone of voice</span>
+            <input className="input" maxLength={60} value={form.tone}
+              onChange={(e) => set("tone", e.target.value)} placeholder="e.g. friendly, witty" />
+            <span className="hint">
+              {toneHint ? `${toneHint.description}. ` : ""}How your captions should sound, in a
+              few words.
+            </span>
+          </label>
+          {presets && (
+            <Chips label="Quick picks" options={presets.tones.map((t) => t.id)}
+              selected={form.tone} onPick={(t) => set("tone", t)} />
+          )}
         </div>
 
         <div className="section">
@@ -141,12 +260,9 @@ export function ShopSetup({ shop, onSaved, onError }: Props) {
       <aside className="panel">
         <div className="section">
           <span className="section-title">Preview</span>
-          <div className="brand-preview" style={{
-            background: form.brand_primary_color, color: form.brand_secondary_color,
-            fontFamily: `"${form.brand_font}", var(--sans)` }}>
-            <span>{form.city || "Your city"}</span>
-            <strong>{form.name || "Your shop"}</strong>
-          </div>
+          <PostPreview form={form} fonts={fonts} />
+          <span className="hint">A rough sketch of a post in your colours and fonts. Real
+            posts use your product photos and vary the layout.</span>
         </div>
         {shop ? (
           <>
@@ -157,6 +273,45 @@ export function ShopSetup({ shop, onSaved, onError }: Props) {
           <p className="hint">Add a logo and product photos after creating the shop.</p>
         )}
       </aside>
+    </div>
+  );
+}
+
+function Chips({ label, options, selected, onPick }: {
+  label: string; options: string[]; selected: string; onPick: (value: string) => void;
+}) {
+  return (
+    <div className="chips" aria-label={label}>
+      <span className="chips-label">{label}:</span>
+      {options.map((o) => (
+        <button key={o} type="button" aria-pressed={selected.toLowerCase() === o}
+          className={`chip${selected.toLowerCase() === o ? " chosen" : ""}`}
+          onClick={() => onPick(o)}>
+          {o}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PostPreview({ form, fonts }: { form: ShopInput; fonts: FontPairing }) {
+  const bg = form.brand_primary_color;
+  const accent = contrast(form.brand_secondary_color, bg) >= 3
+    ? form.brand_secondary_color : readableOn(bg); // what palette.py does, roughly
+  const ink = readableOn(bg);
+  return (
+    <div className="post-preview" style={{ background: bg, color: ink }}>
+      <span className="post-preview-shop" style={bodyStyle(fonts.body)}>
+        {form.name || "Your shop"}
+      </span>
+      <strong style={headlineStyle(fonts.display)}>
+        Fresh <span style={{ color: accent }}>{form.category || "treats"}</span> today
+      </strong>
+      <span style={bodyStyle(fonts.body)}>{form.city ? `Come by in ${form.city}.` : "Come by."}</span>
+      <span className="post-preview-cta"
+        style={{ ...bodyStyle(fonts.body), background: accent, color: readableOn(accent) }}>
+        Visit today
+      </span>
     </div>
   );
 }

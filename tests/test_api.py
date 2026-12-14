@@ -123,6 +123,24 @@ def test_create_shop_validates_input(client, bad):
     assert client.post("/api/v1/shops", json=SHOP | bad).status_code == 422
 
 
+def test_brand_presets_for_the_shop_form(client):
+    response = client.get("/api/v1/brand-presets")
+    assert response.status_code == 200 and "max-age" in response.headers["cache-control"]
+    body = response.json()
+    assert [p["id"] for p in body["font_pairings"]][0] == "friendly"
+    assert len(body["palettes"]) >= 8 and body["tones"] and body["categories"]
+
+
+def test_shop_keeps_its_font_pairing(client):
+    shop = create_shop(client, font_pairing="premium")
+    assert shop["font_pairing"] == "premium"
+    changed = client.patch(f"/api/v1/shops/{shop['id']}", json={"font_pairing": "custom"})
+    assert changed.json()["font_pairing"] == "custom"
+    assert create_shop(client)["font_pairing"] is None  # API default: pair fonts by tone
+    bad = client.post("/api/v1/shops", json=SHOP | {"font_pairing": "comic"})
+    assert bad.status_code == 422
+
+
 def test_unknown_shop_is_404(client):
     assert client.get(f"/api/v1/shops/{uuid.uuid4()}").status_code == 404
     assert upload(client, str(uuid.uuid4())).status_code == 404

@@ -122,7 +122,12 @@ npm run dev          # http://localhost:5173, proxies /api to http://localhost:8
 npm run build        # typecheck + production build into dist/
 ```
 
-* **Shop** page: create/edit the shop (colours, font, tone, schedule) and upload product photos.
+* **Shop** page: create/edit the shop and upload a logo and product photos. It guides the owner:
+  quick-pick chips for the category and tone, recommended colour palettes (ones suited to the
+  category first, all contrast-checked), font styles previewed in the real bundled fonts, a
+  warning when the two colours are too close, and a live sketch of a post. Palettes, font
+  pairings and tones come from `libs/common/common/brand_presets.py` via
+  `GET /api/v1/brand-presets`, the same data the worker renders with.
 * **Proofs** page: start a Reel/Post/Tweet, watch it move through *In the works* (polled every
   3 s while anything is in flight), then edit the caption inline and **Approve & publish** or
   **Reject** with a note. Approved drafts get a PUBLISHED stamp; publishing is simulated

@@ -8,7 +8,7 @@ import operator
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, NotRequired, Required, TypedDict
+from typing import Annotated, Literal, NotRequired, Required, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -80,6 +80,7 @@ class BrandCatalog(TypedDict):
     tone: NotRequired[str]
     featured_product_id: NotRequired[str | None]
     logo_key: NotRequired[str | None]  # the shop's uploaded logo, if any
+    font_pairing: NotRequired[str | None]  # brand_presets id, or None (pair by tone)
 
 
 class CreativeBrief(TypedDict):
@@ -145,6 +146,9 @@ class CampaignState(TypedDict, total=False):
 # --- REST API schemas (DESIGN.md section 5) ------------------------------------------------
 
 HexColor = Annotated[str, Field(pattern=r"^#[0-9A-Fa-f]{6}$", examples=["#7B3F00"])]
+FontPairingId = Literal[
+    "friendly", "premium", "playful", "bold", "modern", "traditional", "custom"
+]  # common/brand_presets.py FONT_PAIRINGS + CUSTOM_PAIRING (a test keeps them in sync)
 
 
 class ShopCreate(BaseModel):
@@ -155,6 +159,7 @@ class ShopCreate(BaseModel):
     brand_secondary_color: HexColor = "#FFFFFF"
     brand_font: str = Field(default="Poppins", max_length=60)
     tone: str = Field(default="friendly", max_length=60)
+    font_pairing: FontPairingId | None = None
     schedule_frequency: ScheduleFrequency = ScheduleFrequency.DAILY
 
 
@@ -168,6 +173,7 @@ class ShopUpdate(BaseModel):
     brand_secondary_color: HexColor | None = None
     brand_font: str | None = Field(default=None, max_length=60)
     tone: str | None = Field(default=None, max_length=60)
+    font_pairing: FontPairingId | None = None
     schedule_frequency: ScheduleFrequency | None = None
 
 
@@ -194,6 +200,7 @@ class ShopResponse(BaseModel):
     brand_secondary_color: str
     brand_font: str
     tone: str
+    font_pairing: str | None = None
     logo_minio_key: str | None
     schedule_frequency: ScheduleFrequency
     created_at: datetime

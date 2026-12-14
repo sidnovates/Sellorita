@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from common.brand_presets import FONT_PAIRINGS
+
 FONTS_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 FALLBACKS = {
     "sans-serif": '"Liberation Sans", "Noto Sans", sans-serif',
@@ -51,22 +53,25 @@ class FontPair:
         return [f for f in dict.fromkeys((self.display, self.body, self.accent)) if f]
 
 
+def _preset(pairing_id: str) -> FontPair:
+    p = FONT_PAIRINGS[pairing_id]
+    return FontPair(p.display, p.body, p.accent)
+
+
 # First matching keyword wins; tone is free text from the shop form ("friendly, witty").
+# The pairings themselves live in common/brand_presets.py, shared with the Shop form.
 TONE_PAIRS: list[tuple[tuple[str, ...], FontPair]] = [
     (("premium", "luxur", "elegan", "class", "sophisticat", "upscale", "fine"),
-     FontPair("Playfair Display", "Inter")),
+     _preset("premium")),
     (("playful", "fun", "witty", "quirky", "kid", "cheeky", "humor", "humour"),
-     FontPair("Baloo 2", "Nunito", "Caveat")),
-    (("bold", "energ", "loud", "sport", "hype", "fitness", "street"),
-     FontPair("Anton", "Montserrat")),
-    (("modern", "minimal", "clean", "tech", "sleek", "professional"),
-     FontPair("Space Grotesk", "Inter")),
+     _preset("playful")),
+    (("bold", "energ", "loud", "sport", "hype", "fitness", "street"), _preset("bold")),
+    (("modern", "minimal", "clean", "tech", "sleek", "professional"), _preset("modern")),
     (("tradition", "heritage", "rustic", "homely", "authentic", "classic", "artisan"),
-     FontPair("DM Serif Display", "Nunito", "Caveat")),
-    (("friendly", "warm", "casual", "cheer", "welcom", "cozy", "cosy"),
-     FontPair("Poppins", "Nunito", "Caveat")),
+     _preset("traditional")),
+    (("friendly", "warm", "casual", "cheer", "welcom", "cozy", "cosy"), _preset("friendly")),
 ]  # fmt: skip
-DEFAULT_PAIR = FontPair("Poppins", "Nunito", "Caveat")
+DEFAULT_PAIR = _preset("friendly")
 
 
 @lru_cache
@@ -88,7 +93,11 @@ def bundled_families() -> list[str]:
     return list(manifest())
 
 
-def pick_fonts(brand_font: str, tone: str = "") -> FontPair:
+def pick_fonts(brand_font: str, tone: str = "", pairing: str | None = None) -> FontPair:
+    """The shop's preset pairing when it picked one on the Shop page; otherwise (custom
+    pairing, or a shop from before presets) the brand font leads and tone picks the rest."""
+    if pairing in FONT_PAIRINGS:
+        return _preset(pairing)
     tone = tone.lower()
     pair = next((p for words, p in TONE_PAIRS if any(w in tone for w in words)), DEFAULT_PAIR)
     own = bundled(brand_font)

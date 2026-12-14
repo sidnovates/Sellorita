@@ -206,6 +206,35 @@ def test_font_pairing_uses_the_shops_font_when_bundled_else_the_tone(brand_font,
     assert fonts.pick_fonts(brand_font, tone) == expected
 
 
+def test_a_picked_pairing_wins_over_brand_font_and_tone():
+    assert fonts.pick_fonts("Poppins", "friendly", "bold") == fonts.FontPair("Anton", "Montserrat")
+    # "custom" (or no pick): the headline font leads and the tone pairs the rest.
+    assert fonts.pick_fonts("Anton", "premium", "custom") == fonts.FontPair("Anton", "Inter")
+    assert fonts.pick_fonts("Anton", "premium", None) == fonts.FontPair("Anton", "Inter")
+
+
+def test_presets_stay_in_sync_and_only_use_bundled_fonts():
+    from typing import get_args
+
+    from common import brand_presets
+    from common.schemas import FontPairingId
+
+    ids = set(brand_presets.FONT_PAIRINGS) | {brand_presets.CUSTOM_PAIRING}
+    assert set(get_args(FontPairingId)) == ids
+    bundled = set(fonts.bundled_families())
+    for p in brand_presets.FONT_PAIRINGS.values():
+        assert {p.display, p.body, p.accent or p.body} <= bundled, p
+    assert set(brand_presets.HEADLINE_FONTS) <= bundled
+
+
+def test_every_recommended_palette_keeps_its_readable_accent():
+    from common.brand_presets import PALETTES
+
+    for p in PALETTES:
+        scheme = Palette.from_brand(p.primary, p.secondary).scheme("brand")
+        assert scheme.accent == p.secondary and contrast(p.primary, p.secondary) >= 4.5, p.name
+
+
 def test_every_bundled_font_file_exists_and_is_staged_by_relative_path(tmp_path):
     families = fonts.bundled_families()
     assert "Poppins" in families  # the shop form's default must never fall back to Arial

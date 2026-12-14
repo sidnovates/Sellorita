@@ -186,7 +186,7 @@ class ReelLayoutOut(_SlotsOut):
 
 def _template_brand(job: Path, brand: dict, assets: JobAssets) -> templates.Brand:
     primary, secondary = brand["colors"]
-    pair = fonts.pick_fonts(brand["font"], brand.get("tone", ""))
+    pair = fonts.pick_fonts(brand["font"], brand.get("tone", ""), brand.get("font_pairing"))
     photo, logo = assets.photo, assets.logo
     return templates.Brand(
         name=brand["name"],
@@ -234,7 +234,7 @@ def build_template_reel(data: ReelLayoutOut, *, job: Path, brand: dict, assets: 
 
 
 def _freeform_fonts(job: Path, brand: dict) -> dict[str, str]:
-    pair = fonts.pick_fonts(brand["font"], brand.get("tone", ""))
+    pair = fonts.pick_fonts(brand["font"], brand.get("tone", ""), brand.get("font_pairing"))
     primary, secondary = brand["colors"]
     return {"primary": primary, "secondary": secondary, "font": pair.display,
             "font_css": fonts.stage_fonts(job, pair.families)}  # fmt: skip

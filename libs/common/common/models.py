@@ -84,6 +84,9 @@ class Shop(TimestampMixin, Base):
     brand_secondary_color: Mapped[str] = mapped_column(String(7))
     brand_font: Mapped[str] = mapped_column(String(60))
     tone: Mapped[str] = mapped_column(String(60))  # "friendly", "premium", ...
+    # A preset from common/brand_presets.py ("friendly", ..., "custom"). None: shops made
+    # before presets existed; the worker then pairs fonts from brand_font + tone.
+    font_pairing: Mapped[str | None] = mapped_column(String(30))
     logo_minio_key: Mapped[str | None] = mapped_column(String(255))
     schedule_frequency: Mapped[ScheduleFrequency] = mapped_column(
         _str_enum(ScheduleFrequency, "schedule_frequency")

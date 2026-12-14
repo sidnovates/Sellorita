@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.middleware import install_request_logging
-from app.routers import campaigns, health, shops
+from app.routers import campaigns, health, presets, shops
 from common.db import get_async_engine
 from common.logger import configure_logging, get_logger
 from common.settings import get_settings
@@ -55,4 +55,5 @@ install_request_logging(app)
 
 app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(shops.router, prefix=API_PREFIX)
+app.include_router(presets.router, prefix=API_PREFIX)
 app.include_router(campaigns.router, prefix=API_PREFIX)
