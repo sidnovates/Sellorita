@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.middleware import install_request_logging
+from app.middleware import BodySizeLimitMiddleware, install_request_logging
 from app.routers import campaigns, health, shops
 from common.db import get_async_engine
 from common.logger import configure_logging, get_logger
@@ -51,6 +51,9 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=f"{API_PREFIX}/openapi.json",
 )
+# BodySizeLimitMiddleware runs inside request_logging so 413 responses get X-Request-ID
+# and access logs, while still blocking large bodies before FastAPI buffers/parses them.
+app.add_middleware(BodySizeLimitMiddleware)
 install_request_logging(app)
 
 app.include_router(health.router, prefix=API_PREFIX)
