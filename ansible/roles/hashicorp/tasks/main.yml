@@ -314,6 +314,7 @@
   vars:
     vault_app_secrets:
       POSTGRES_PASSWORD: "{{ vault_secrets.POSTGRES_PASSWORD }}"
+      REDIS_PASSWORD: "{{ vault_secrets.REDIS_PASSWORD }}"
       MINIO_ROOT_USER: "{{ vault_secrets.MINIO_ROOT_USER }}"
       MINIO_ROOT_PASSWORD: "{{ vault_secrets.MINIO_ROOT_PASSWORD }}"
       LLM_API_KEY: "{{ vault_secrets.LLM_API_KEY }}"
@@ -337,6 +338,23 @@
   register: vault_rbac_apply
   changed_when: "'created' in vault_rbac_apply.stdout or 'configured' in vault_rbac_apply.stdout"
 
+- name: Sync KEDA Redis auth secret in sellorita namespace
+  ansible.builtin.command:
+    cmd: /usr/local/bin/k3s kubectl apply -f -
+    stdin: |
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: keda-redis-auth
+        namespace: sellorita
+        labels:
+          app.kubernetes.io/part-of: sellorita
+      type: Opaque
+      stringData:
+        password: "{{ vault_secrets.REDIS_PASSWORD }}"
+  changed_when: true
+  no_log: true
+
 - name: Install or upgrade HashiCorp Vault Agent Injector via Helm
   ansible.builtin.shell: |
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
@@ -344,6 +362,7 @@
     helm repo update hashicorp
     helm upgrade --install vault hashicorp/vault \
       --namespace vault \
+      --version "{{ vault_helm_chart_version }}" \
       -f "{{ playbook_dir }}/../k8s/vault/vault-values.yaml" \
       --set global.externalVaultAddr="http://{{ ansible_default_ipv4.address }}:{{ vault_port }}" \
       --wait

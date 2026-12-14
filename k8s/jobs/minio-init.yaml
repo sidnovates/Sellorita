@@ -1,4 +1,5 @@
-# One-shot Kubernetes Job that waits for MinIO and creates the `sellorita-media` bucket.
+# One-shot Kubernetes Job that ensures the `sellorita-media` bucket exists with versioning
+# and a 30-day noncurrent-version expiry lifecycle rule enabled.
 # Uses Vault Agent init-container (pre-populate-only) so the Job completes cleanly.
 apiVersion: batch/v1
 kind: Job
@@ -46,4 +47,6 @@ spec:
                 sleep 3
               done
               mc mb --ignore-existing "local/$MINIO_BUCKET"
-              echo "Bucket $MINIO_BUCKET ready"
+              mc version enable "local/$MINIO_BUCKET"
+              printf '%s\n' '{"Rules":[{"ID":"expire-noncurrent-30d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"ExpiredObjectDeleteMarker":true},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}' | mc ilm rule import "local/$MINIO_BUCKET"
+              echo "Bucket $MINIO_BUCKET ready (versioning + 30d noncurrent expiry enabled)"

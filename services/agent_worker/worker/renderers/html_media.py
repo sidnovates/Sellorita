@@ -18,8 +18,11 @@ http://minio:9000/...") must not reach the network. Three layers:
    tags before anything runs. The problems go back to the model as a repair turn.
 2. Everything the page needs (GSAP, the product photo) is copied into the job folder
    and referenced by relative path, so a correct page never needs the network.
-3. Chrome resolves no host names (`--host-resolver-rules`) for screenshots, and in K8s
-   the worker's NetworkPolicy should deny egress except to the LLM API, MinIO and Postgres.
+3. Both static posts (Chrome directly) and reels (HyperFrames via an offline
+   `PRODUCER_HEADLESS_SHELL_PATH` wrapper) block external name resolution and proxy
+   non-localhost IP connections, the HTML templates enforce a strict `Content-Security-Policy`
+   (`connect-src 'none'`), and in K8s the worker's NetworkPolicy denies egress except to
+   the LLM API, MinIO and Postgres.
 
 HyperFrames contract (from the Day 1 spike, docs/hyperframes_spike.md): root element
 with `data-composition-id` / `data-width` / `data-height` / `data-duration`, timed
@@ -29,11 +32,16 @@ paused GSAP timeline registered as `window.__timelines[<composition-id>]`.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from common.logger import get_logger
@@ -158,6 +166,26 @@ PRESET_CALL = re.compile(r"\b(?:tl\.|enter\(|exit\(|words\(|pulse\(|kenburns\(|f
 # --- 2. The templates ------------------------------------------------------------------------
 
 
+def _csp_meta(*, allow_scripts: bool) -> str:
+    # Even if a fragment bypasses regex checks, CSP stops the browser from making
+    # outbound fetch/XHR/WebSocket/beacon or external asset requests (including to 127.0.0.1).
+    script_src = "'self' 'unsafe-inline'" if allow_scripts else "'none'"
+    policy = (
+        f"default-src 'self' data: blob:; "
+        f"script-src {script_src}; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'none'; "
+        "media-src 'self' data: blob:; "
+        "frame-src 'none'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'none';"
+    )
+    return f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
+
+
 def build_reel_html(
     *, css: str, body: str, timeline_js: str, primary: str, secondary: str, font: str,
     seconds: int, font_css: str = "",
@@ -167,8 +195,8 @@ def build_reel_html(
 <html>
 <head>
 <meta charset="utf-8">
-<style>{font_css}
-{_base_css(width, height, primary, secondary, font)}
+{_csp_meta(allow_scripts=True)}
+<style>{_base_css(width, height, primary, secondary, font)}
 .clip {{ position: absolute; }}
 {css}
 </style>
@@ -199,8 +227,8 @@ def build_post_html(
 <html>
 <head>
 <meta charset="utf-8">
-<style>{font_css}
-{_base_css(width, height, primary, secondary, font)}
+{_csp_meta(allow_scripts=False)}
+<style>{_base_css(width, height, primary, secondary, font)}
 {css}
 </style>
 </head>
@@ -250,9 +278,41 @@ def stage_gsap(job_dir: Path) -> None:
 # --- 4. Rendering ----------------------------------------------------------------------------
 
 
+_EXTRA_ENV: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "_EXTRA_ENV", default=None
+)
+
+
 def _env() -> dict[str, str]:
     # HyperFrames sends usage telemetry by default; a worker must not phone home.
-    return os.environ | {"HYPERFRAMES_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"}
+    extra = _EXTRA_ENV.get() or {}
+    return os.environ | {"HYPERFRAMES_NO_TELEMETRY": "1", "DO_NOT_TRACK": "1"} | extra
+
+
+@contextlib.contextmanager
+def _offline_chrome_env() -> Iterator[None]:
+    """Point HyperFrames' browser path at a wrapper that disables DNS & non-localhost IPs."""
+    chrome = (
+        os.environ.get("PRODUCER_HEADLESS_SHELL_PATH")
+        or shutil.which(get_settings().chrome_binary)
+        or get_settings().chrome_binary
+    )
+    with tempfile.TemporaryDirectory(prefix="sellorita-chrome-") as tmpdir:
+        wrapper = Path(tmpdir) / "chrome-offline"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f"exec {shlex.quote(chrome)} "
+            '--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost" '
+            '--proxy-server="http://127.0.0.1:0" '
+            '--proxy-bypass-list="localhost" '
+            '"$@"\n'
+        )
+        wrapper.chmod(0o755)
+        token = _EXTRA_ENV.set({"PRODUCER_HEADLESS_SHELL_PATH": str(wrapper)})
+        try:
+            yield
+        finally:
+            _EXTRA_ENV.reset(token)
 
 
 def _run(args: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
@@ -303,12 +363,13 @@ def render_reel(job_dir: Path, out_path: Path) -> Path:
     errors = lint_composition(job_dir)
     if errors:
         raise RenderError("HyperFrames lint: " + " | ".join(errors))
-    result = _run(
-        [settings.hyperframes_binary, "render", str(job_dir), "-o", str(out_path),
-         "--fps", "30", "--quality", settings.reel_quality, "--quiet",
-         # Pods have no GPU: skip HyperFrames' GPU probe and render in software directly.
-         "--no-browser-gpu"],
-    )  # fmt: skip
+    with _offline_chrome_env():
+        result = _run(
+            [settings.hyperframes_binary, "render", str(job_dir), "-o", str(out_path),
+             "--fps", "30", "--quality", settings.reel_quality, "--quiet",
+             # Pods have no GPU: skip HyperFrames' GPU probe and render in software directly.
+             "--no-browser-gpu"],
+        )  # fmt: skip
     if result.returncode != 0:
         raise RenderError(f"hyperframes render exited {result.returncode}: {_tail(result)}")
     _check_output(out_path, REEL_SIZE)
@@ -325,8 +386,9 @@ def render_post(job_dir: Path, out_path: Path) -> Path:
             f"--window-size={width},{height}",
             # Let images and fonts load before the screenshot (virtual time, so fast).
             "--virtual-time-budget=3000",
-            # Defence in depth: no host name resolves, so the page cannot reach anything.
+            # Defence in depth: no host name resolves and non-file/raw-IP traffic is blocked.
             "--host-resolver-rules=MAP * ~NOTFOUND",
+            "--proxy-server=http://127.0.0.1:0",
             f"--screenshot={out_path}",
             (job_dir / "index.html").as_uri(),
         ]

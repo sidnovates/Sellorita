@@ -20,3 +20,17 @@ injector:
     limits:
       cpu: "250m"
       memory: "128Mi"
+  # Helm's default 128Mi memLimit causes /bin/vault (~527 MB) page-cache thrashing
+  # during init, stalling rollouts and KEDA scale-ups; 512Mi avoids thrashing.
+  agentDefaults:
+    cpuLimit: "500m"
+    cpuRequest: "250m"
+    memLimit: "512Mi"
+    memRequest: "128Mi"
+  # Block Sellorita pods from starting without /vault/secrets/env if the webhook is
+  # momentarily busy/restarting, while leaving kube-system and add-ons unaffected.
+  webhook:
+    failurePolicy: Fail
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: sellorita

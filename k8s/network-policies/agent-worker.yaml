@@ -1,0 +1,90 @@
+# Last line of defence around LLM-authored HTML/CSS/GSAP rendered inside agent-worker
+# (Chrome / HyperFrames). Denies all ingress and restricts egress strictly to:
+#   - CoreDNS (UDP/TCP 53)
+#   - In-namespace backing services: Postgres (5432), Redis (6379), MinIO (9000)
+#   - Host HashiCorp Vault (TCP 8200) for vault-agent-init before the worker starts
+#   - Public HTTPS (TCP 443) for OpenRouter, Open-Meteo and NewsAPI, while blocking all
+#     private/cluster/loopback/metadata CIDRs (RFC1918, K3s pod/svc, 169.254.0.0/16).
+#
+# Note: standard Kubernetes NetworkPolicy enforces L3/L4 IP+port rules (not hostnames).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-worker-egress
+  namespace: sellorita
+  labels:
+    app: agent-worker
+    app.kubernetes.io/part-of: sellorita
+spec:
+  podSelector:
+    matchLabels:
+      app: agent-worker
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    # 1. CoreDNS resolution
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. PostgreSQL (same namespace)
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    # 3. Redis (same namespace)
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+    # 4. MinIO S3 storage (same namespace)
+    - to:
+        - podSelector:
+            matchLabels:
+              app: minio
+      ports:
+        - protocol: TCP
+          port: 9000
+    # 5. Host HashiCorp Vault (vault-agent-init) on private VM IP, excluding cluster CIDRs
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+            except:
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+        - ipBlock:
+            cidr: 172.16.0.0/12
+        - ipBlock:
+            cidr: 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 8200
+    # 6. Public HTTPS APIs only (openrouter.ai, open-meteo.com, newsapi.org); block internal IPs
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443

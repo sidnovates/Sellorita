@@ -24,6 +24,14 @@ def test_derived_urls_use_correct_drivers_and_redis_dbs(monkeypatch):
     assert s.redis_cache_url == "redis://redis:6379/2"
 
 
+def test_redis_urls_include_escaped_password(monkeypatch):
+    monkeypatch.delenv("REDIS_CACHE_DB", raising=False)
+    s = make_settings(redis_host="redis", redis_password="p@ss/word")
+    assert s.celery_broker_url == "redis://:p%40ss%2Fword@redis:6379/0"
+    assert s.celery_result_backend == "redis://:p%40ss%2Fword@redis:6379/1"
+    assert s.redis_cache_url == "redis://:p%40ss%2Fword@redis:6379/2"
+
+
 def test_secrets_are_masked_when_printed():
     s = make_settings(postgres_password="super-secret")
     assert "super-secret" not in repr(s)

@@ -1,4 +1,4 @@
-# Redis StatefulSet with AOF persistence for Celery task broker, result backend, and cache.
+# Redis StatefulSet with AOF persistence and Vault-injected password for Celery and cache.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -18,11 +18,26 @@ spec:
       labels:
         app: redis
         app.kubernetes.io/part-of: sellorita
+      annotations:
+        vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/role: "sellorita-app"
+        vault.hashicorp.com/agent-pre-populate-only: "true"
+        vault.hashicorp.com/agent-inject-secret-env: "secret/data/sellorita/prod"
+        vault.hashicorp.com/agent-inject-template-env: |
+          {{- with secret "secret/data/sellorita/prod" -}}
+          export REDIS_PASSWORD='{{ .Data.data.REDIS_PASSWORD }}'
+          {{- end }}
     spec:
+      serviceAccountName: sellorita-app
+      securityContext:
+        appArmorProfile:
+          type: Unconfined
       containers:
         - name: redis
           image: redis:7.4-alpine
-          command: ["redis-server", "--appendonly", "yes"]
+          command: ["/bin/sh", "-c"]
+          args:
+            - ". /vault/secrets/env && exec redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""
           ports:
             - containerPort: 6379
               name: redis
@@ -38,13 +53,19 @@ spec:
               memory: "256Mi"
           readinessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command:
+                - sh
+                - -c
+                - ". /vault/secrets/env && REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"
             initialDelaySeconds: 5
             periodSeconds: 5
             timeoutSeconds: 3
           livenessProbe:
             exec:
-              command: ["redis-cli", "ping"]
+              command:
+                - sh
+                - -c
+                - ". /vault/secrets/env && REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 3

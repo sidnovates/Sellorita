@@ -486,3 +486,54 @@ def test_unmatched_paths_share_one_route_value():
     from app.middleware import route_template
 
     assert route_template({"path": "/wp-admin/login.php"}) == "<unmatched>"
+
+
+def test_oversized_json_body_returns_413_before_parsing():
+    big_json = json.dumps({"name": "x" * (1024 * 1024 + 64)}).encode()
+    with TestClient(app) as c:
+        response = c.post(
+            "/api/v1/shops",
+            content=big_json,
+            headers={"Content-Type": "application/json"},
+        )
+    assert response.status_code == 413
+    assert "X-Request-ID" in response.headers
+
+
+def test_chunked_oversized_body_without_content_length_returns_413():
+    import asyncio
+
+    async def send_chunked() -> httpx.Response:
+        async def chunks():
+            for _ in range(5):
+                yield b"a" * (256 * 1024)  # 1.25 MiB streamed without Content-Length
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            return await c.post(
+                "/api/v1/shops",
+                content=chunks(),
+                headers={"Content-Type": "application/json"},
+            )
+
+    response = asyncio.run(send_chunked())
+    assert response.status_code == 413
+
+
+def test_invalid_content_length_returns_400():
+    with TestClient(app) as c:
+        response = c.post(
+            "/api/v1/shops",
+            content=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": "abc"},
+        )
+    assert response.status_code == 400
+
+
+def test_asset_upload_limit_exceeding_12mib_returns_413(monkeypatch):
+    from app import middleware
+
+    monkeypatch.setattr(middleware, "UPLOAD_MAX_BODY_BYTES", 200)
+    with TestClient(app) as c:
+        response = upload(c, str(uuid.uuid4()), data=PNG_1PX + b"0" * 300)
+    assert response.status_code == 413

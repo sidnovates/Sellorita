@@ -11,11 +11,13 @@ path, so Kibana can aggregate request rate and latency per endpoint.
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from common.logger import bind_context, clear_context, get_logger
 
@@ -23,6 +25,84 @@ log = get_logger("app.access")
 
 # K8s probes hit these every few seconds; log them at DEBUG to keep INFO logs useful.
 _QUIET_PATHS = frozenset({"/api/v1/healthz", "/api/v1/readyz"})
+
+# Cap bodies before JSON/multipart parsing so one large request cannot OOM the 512Mi pod.
+DEFAULT_MAX_BODY_BYTES = 1 * 1024 * 1024   # 1 MiB for JSON/form endpoints
+UPLOAD_MAX_BODY_BYTES = 12 * 1024 * 1024   # 12 MiB for 10 MB image uploads + multipart headers
+_UPLOAD_PATH = re.compile(r"^/api/v1/shops/[^/]+/assets$")
+
+
+def max_body_bytes_for(method: str, path: str) -> int:
+    if method == "POST" and _UPLOAD_PATH.match(path):
+        return UPLOAD_MAX_BODY_BYTES
+    return DEFAULT_MAX_BODY_BYTES
+
+
+def _content_length(scope: Scope) -> int | None:
+    for name, value in scope.get("headers", ()):
+        if name.lower() == b"content-length":
+            return int(value)
+    return None
+
+
+class BodySizeLimitMiddleware:
+    """Reject oversized requests before FastAPI buffers or parses the body.
+
+    Checks Content-Length up front and counts streamed bytes in `receive()` so chunked
+    requests without Content-Length cannot bypass the cap.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        limit = max_body_bytes_for(scope.get("method", ""), scope.get("path", ""))
+        try:
+            declared = _content_length(scope)
+        except ValueError:
+            resp = JSONResponse({"detail": "Invalid Content-Length header"}, status_code=400)
+            await resp(scope, receive, send)
+            return
+
+        if declared is not None and declared > limit:
+            resp = JSONResponse(
+                {"detail": f"Request body exceeds {limit} byte limit"}, status_code=413
+            )
+            await resp(scope, receive, send)
+            return
+
+        received = 0
+        too_large = False
+        response_started = False
+
+        async def limited_receive() -> Message:
+            nonlocal received, too_large
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    too_large = True
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal response_started
+            if too_large and not response_started:
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        await self.app(scope, limited_receive, tracked_send)
+        if too_large and not response_started:
+            resp = JSONResponse(
+                {"detail": f"Request body exceeds {limit} byte limit"}, status_code=413
+            )
+            await resp(scope, receive, send)
 
 
 def route_template(scope: dict) -> str:

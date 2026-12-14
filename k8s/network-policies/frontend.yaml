@@ -1,0 +1,29 @@
+# Restrict Frontend (React + Vite Nginx) traffic:
+# - Ingress: only ingress-nginx controller on TCP 80
+# - Egress: deny all outgoing traffic (/api and /sellorita-media are routed directly by Ingress)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend-policy
+  namespace: sellorita
+  labels:
+    app: frontend
+    app.kubernetes.io/part-of: sellorita
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: controller
+      ports:
+        - protocol: TCP
+          port: 80
