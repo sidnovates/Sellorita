@@ -31,6 +31,9 @@ resources:
   - autoscaling/api-hpa.yaml
   - autoscaling/worker-keda-scaledobject.yaml
   - network-policies/agent-worker.yaml
+  - network-policies/api-gateway.yaml
+  - network-policies/celery-beat.yaml
+  - network-policies/frontend.yaml
   - network-policies/postgres.yaml
   - network-policies/redis.yaml
   - network-policies/minio.yaml

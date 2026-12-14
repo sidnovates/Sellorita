@@ -1,0 +1,51 @@
+# Restrict Celery Beat traffic:
+# - Ingress: deny all incoming connections
+# - Egress: only CoreDNS (53), Redis (6379), and host HashiCorp Vault (8200)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: celery-beat-policy
+  namespace: sellorita
+  labels:
+    app: celery-beat
+    app.kubernetes.io/part-of: sellorita
+spec:
+  podSelector:
+    matchLabels:
+      app: celery-beat
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+            except:
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+        - ipBlock:
+            cidr: 172.16.0.0/12
+        - ipBlock:
+            cidr: 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 8200

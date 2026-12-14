@@ -113,6 +113,8 @@ services:
       - >-
         mc alias set local http://minio:9000 sellorita sellorita_dev &&
         mc mb --ignore-existing local/sellorita-media &&
+        mc version enable local/sellorita-media &&
+        printf '%s\n' '{"Rules":[{"ID":"expire-noncurrent-30d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"ExpiredObjectDeleteMarker":true},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}' | mc ilm rule import local/sellorita-media &&
         echo "bucket sellorita-media ready"
 
   # --- One-Shot Database Migration Runner ------------------------------------
