@@ -230,6 +230,26 @@ def test_generate_campaign_queues_task_and_returns_202(client, dispatcher):
     assert campaign["format"] == "REEL" and campaign["media_url"] is None
 
 
+def test_generate_keeps_the_owners_product_and_note(client, dispatcher):
+    shop = create_shop(client)
+    product = upload(client, shop["id"]).json()
+    url = "/api/v1/campaigns/generate"
+    body = {"shop_id": shop["id"], "format": "STATIC_POST", "product_id": product["id"],
+            "note": "  Mention we're open till midnight  "}  # fmt: skip
+    response = client.post(url, json=body)
+    assert response.status_code == 202
+    campaign = client.get(f"/api/v1/campaigns/{response.json()['campaign_id']}").json()
+    assert campaign["product_id"] == product["id"]
+    assert campaign["owner_note"] == "Mention we're open till midnight"
+
+    other = create_shop(client, name="Other")
+    assert client.post(url, json=body | {"shop_id": other["id"]}).status_code == 422
+    assert client.post(url, json=body | {"note": "x" * 301}).status_code == 422
+    empty = client.post(url, json=body | {"product_id": None, "note": "   "})
+    stored = client.get(f"/api/v1/campaigns/{empty.json()['campaign_id']}").json()
+    assert stored["product_id"] is None and stored["owner_note"] is None
+
+
 def test_generate_marks_campaign_failed_when_queue_is_down(client, dispatcher):
     dispatcher.fail = True
     shop = create_shop(client)

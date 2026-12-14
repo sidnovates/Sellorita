@@ -128,7 +128,9 @@ npm run build        # typecheck + production build into dist/
   warning when the two colours are too close, and a live sketch of a post. Palettes, font
   pairings and tones come from `libs/common/common/brand_presets.py` via
   `GET /api/v1/brand-presets`, the same data the worker renders with.
-* **Proofs** page: start a Reel/Post/Tweet, watch it move through *In the works* (polled every
+* **Proofs** page: start a Reel/Post/Tweet (pick which product to feature, or take the next one
+  in rotation, and optionally say what you want: "mention we're open till midnight"; the
+  creative director builds the brief around it, prompt `creative_director/v2`), watch it move through *In the works* (polled every
   3 s while anything is in flight), then edit the caption inline and **Approve & publish** or
   **Reject** with a note. Approved drafts get a PUBLISHED stamp; publishing is simulated
   (status + `published_at`), no social network is called.

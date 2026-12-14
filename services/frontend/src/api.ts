@@ -19,6 +19,7 @@ export interface Asset {
   discount_text: string | null;
   minio_image_key: string;
   is_active: boolean;
+  last_featured_at: string | null; // rotation: least recently featured goes next
   image_url: string | null;
 }
 
@@ -77,6 +78,8 @@ export interface Campaign {
   hashtags: string[];
   minio_output_key: string | null;
   media_url: string | null;
+  product_id: string | null; // the featured product
+  owner_note: string | null; // what the owner asked for in this draft
   variant_keys: string[]; // every rendered layout; minio_output_key is the chosen one
   variant_urls: string[];
   qa_feedback: string | null;
@@ -161,10 +164,12 @@ export const api = {
   deleteLogo: (shopId: string) => request<void>(`/shops/${shopId}/logo`, { method: "DELETE" }),
 
   listCampaigns: (shopId: string) => request<Campaign[]>(`/shops/${shopId}/campaigns?limit=100`),
-  generate: (shopId: string, format: CampaignFormat) =>
+  generate: (shopId: string, format: CampaignFormat,
+    opts: { productId?: string | null; note?: string | null } = {}) =>
     request<{ campaign_id: string; status: CampaignStatus }>("/campaigns/generate", {
       method: "POST",
-      body: json({ shop_id: shopId, format }),
+      body: json({ shop_id: shopId, format, product_id: opts.productId ?? null,
+        note: opts.note || null }),
     }),
   editCampaign: (id: string, body: { caption?: string; hashtags?: string[] }) =>
     request<Campaign>(`/campaigns/${id}`, { method: "PATCH", body: json(body) }),

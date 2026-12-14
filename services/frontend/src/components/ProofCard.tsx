@@ -30,6 +30,7 @@ export function ProofCard({ campaign: c, shop, onChange, onRetry, onError }: Pro
   const [rejectNote, setRejectNote] = useState("");
 
   const reviewable = c.status === "PENDING_REVIEW";
+  const featured = shop.products.find((p) => p.id === c.product_id);
   // What the preview shows is exactly what gets saved: letters, digits and _ only (the
   // API's ^#\w+$ rule), so "#7am!" becomes "#7am" instead of a 422 after clicking Save.
   const parsedTags = tags
@@ -117,6 +118,12 @@ export function ProofCard({ campaign: c, shop, onChange, onRetry, onError }: Pro
           <span className="dot" />
           <time dateTime={c.created_at}>{timeAgo(c.created_at)}</time>
         </div>
+        {(featured || c.owner_note) && (
+          <div className="brief-line">
+            {featured && <span>Featuring <strong>{featured.title}</strong></span>}
+            {c.owner_note && <span className="asked">You asked: “{c.owner_note}”</span>}
+          </div>
+        )}
 
         {c.format !== "TWEET" && c.caption !== null && !editing && (
           reviewable ? (

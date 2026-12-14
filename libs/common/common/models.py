@@ -149,6 +149,13 @@ class Campaign(TimestampMixin, Base):
         JSONB, default=list, server_default=text("'[]'::jsonb")
     )
     minio_output_key: Mapped[str | None] = mapped_column(String(255))  # None for TWEET
+    # The product this campaign features: the one the owner picked when drafting, or
+    # (filled in by the pipeline) the one the rotation chose. SET NULL if it is deleted.
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("products_offers.id", ondelete="SET NULL")
+    )
+    # What the owner asked for in this draft ("mention we're open till midnight").
+    owner_note: Mapped[str | None] = mapped_column(Text)
     # Every rendered option (posts: alternative layouts); minio_output_key is the chosen one.
     variant_keys: Mapped[list[str]] = mapped_column(
         JSONB, default=list, server_default=text("'[]'::jsonb")

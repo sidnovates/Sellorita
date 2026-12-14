@@ -130,6 +130,10 @@ class CampaignState(TypedDict, total=False):
     # Every rendered option, the chosen one first (posts get alternative layouts)
     variant_keys: list[str]
 
+    # Owner's choices when drafting by hand (None: rotation / nothing specific)
+    requested_product_id: str | None
+    owner_note: str | None
+
     # Verification layer
     qa_passed: bool
     qa_feedback: str
@@ -186,6 +190,7 @@ class AssetResponse(BaseModel):
     discount_text: str | None
     minio_image_key: str
     is_active: bool
+    last_featured_at: datetime | None = None  # rotation: least recently featured goes next
     image_url: str | None = None  # presigned, public endpoint; filled by the API
 
 
@@ -208,9 +213,19 @@ class ShopResponse(BaseModel):
     logo_url: str | None = None  # presigned, public endpoint; filled by the API
 
 
+OWNER_NOTE_LIMIT = 300
+
+
 class CampaignGenerateRequest(BaseModel):
     shop_id: uuid.UUID
     format: CampaignFormat
+    product_id: uuid.UUID | None = Field(
+        default=None, description="Feature this product; default: the next one in rotation"
+    )
+    note: str | None = Field(
+        default=None, max_length=OWNER_NOTE_LIMIT,
+        description="Anything specific the owner wants in this draft",
+    )  # fmt: skip
 
 
 class CampaignQueuedResponse(BaseModel):
@@ -248,6 +263,8 @@ class CampaignResponse(BaseModel):
     minio_output_key: str | None
     media_url: str | None = None  # presigned, public endpoint; None for TWEET / not ready
     variant_keys: list[str] = []  # every rendered option; minio_output_key is the chosen one
+    product_id: uuid.UUID | None = None  # the featured product
+    owner_note: str | None = None  # what the owner asked for in this draft
     variant_urls: list[str] = []  # presigned, same order as variant_keys
     qa_feedback: str | None
     retry_count: int

@@ -129,6 +129,21 @@ def test_featured_product_rotates_between_campaigns(shop):
     assert second["offer"] == "Samosa"
 
 
+def test_picked_product_is_featured_instead_of_the_next_in_line(shop):
+    samosa = next(p for p in shop.products if p.title == "Samosa")
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET, product_id=samosa.id))
+    assert campaign.agent_metadata["brand_catalog"]["offer"] == "Samosa"
+    # Rotation carries on: Samosa was just featured, so Masala chai is next.
+    following = run(make_campaign(shop, CampaignFormat.TWEET))
+    assert following.agent_metadata["brand_catalog"]["offer"].startswith("Masala chai")
+    assert following.product_id is not None  # the rotation's pick is recorded too
+
+
+def test_owner_note_steers_the_mock_brief(shop):
+    campaign = run(make_campaign(shop, CampaignFormat.TWEET, owner_note="Open till midnight!"))
+    assert campaign.agent_metadata["creative_brief"]["hook"] == "Open till midnight!"
+
+
 def test_reel_uploads_playable_1080x1920_mp4_and_cleans_scratch(shop, test_bucket, tmp_path):
     campaign_id = make_campaign(shop, CampaignFormat.REEL)
     campaign = run(campaign_id)
@@ -459,6 +474,13 @@ def fake_renderers(monkeypatch):
     return seen, failures
 
 
+def test_real_mode_owner_note_reaches_the_creative_director(shop, fake_llm):
+    run(make_campaign(shop, CampaignFormat.TWEET, owner_note="Make it about Christmas"))
+    prompt = fake_llm.user_prompt("CreativeBriefOut")
+    assert "Owner's request for this draft" in prompt and "Make it about Christmas" in prompt
+    assert "asset_keys" not in prompt and "logo_key" not in prompt  # no storage paths
+
+
 def test_real_mode_tweet_uses_llm_output_and_records_cost(shop, fake_llm):
     fake_llm.script["TweetOut"] = [{"text": "Diwali glow + 20% off masala chai at Chai Corner ☕",
                                     "hashtags": ["#Diwali", "#ChaiCorner"]}]  # fmt: skip
@@ -469,7 +491,10 @@ def test_real_mode_tweet_uses_llm_output_and_records_cost(shop, fake_llm):
     assert campaign.hashtags == ["#Diwali", "#ChaiCorner"]
     usage = {u["agent"]: u for u in campaign.agent_metadata["llm_usage"]}
     assert set(usage) == {"NewsTrendAgent", "CreativeDirectorAgent", "CopyTweetAgent"}
-    assert all(u["prompt_version"] == "v1" and u["cost_usd"] == 0.0005 for u in usage.values())
+    assert all(u["cost_usd"] == 0.0005 for u in usage.values())
+    assert {a: u["prompt_version"] for a, u in usage.items()} == {
+        "NewsTrendAgent": "v1", "CreativeDirectorAgent": "v2", "CopyTweetAgent": "v1",
+    }  # fmt: skip
     assert usage["CreativeDirectorAgent"]["model"] == get_settings().llm_model_smart
     # The director saw the shop, the date context and the trend, but no storage keys.
     director_prompt = fake_llm.user_prompt("CreativeBriefOut")

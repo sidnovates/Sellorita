@@ -202,6 +202,11 @@ def brand_agent(state: CampaignState) -> dict:
             .where(ProductOffer.shop_id == shop.id, ProductOffer.is_active.is_(True))
             .order_by(ProductOffer.last_featured_at.asc().nulls_first(), ProductOffer.title)
         ).all()
+        # The owner picked a product for this draft: feature it, rotation or not.
+        requested = state.get("requested_product_id")
+        featured = next((p for p in products if str(p.id) == requested), None)
+        if featured is not None:
+            products = [featured, *(p for p in products if p is not featured)]
         featured = products[0] if products else None
         offer = ""
         if featured:
