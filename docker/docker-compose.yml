@@ -8,17 +8,17 @@ x-app-env: &app-env
   SCHEDULE_CHECK_INTERVAL_SECONDS: "900"
   POSTGRES_HOST: postgres
   POSTGRES_PORT: 5432
-  POSTGRES_DB: sellorita_db
-  POSTGRES_USER: sellorita
-  POSTGRES_PASSWORD: sellorita_dev
+  POSTGRES_DB: ${POSTGRES_DB:-sellorita_db}
+  POSTGRES_USER: ${POSTGRES_USER:-sellorita}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sellorita_dev}
   REDIS_HOST: redis
   REDIS_PORT: 6379
-  REDIS_PASSWORD: sellorita_dev
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-sellorita_dev}
   MINIO_INTERNAL_ENDPOINT: http://minio:9000
   MINIO_PUBLIC_ENDPOINT: http://localhost:9000
-  MINIO_ROOT_USER: sellorita
-  MINIO_ROOT_PASSWORD: sellorita_dev
-  MINIO_BUCKET: sellorita-media
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sellorita}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-sellorita_dev}
+  MINIO_BUCKET: ${MINIO_BUCKET:-sellorita-media}
   LLM_BASE_URL: https://openrouter.ai/api/v1
   LLM_MODEL_FAST: nvidia/nemotron-3-ultra-550b-a55b
   LLM_MODEL_SMART: nvidia/nemotron-3-ultra-550b-a55b
@@ -33,9 +33,9 @@ services:
     container_name: sellorita-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: sellorita_db
-      POSTGRES_USER: sellorita
-      POSTGRES_PASSWORD: sellorita_dev
+      POSTGRES_DB: ${POSTGRES_DB:-sellorita_db}
+      POSTGRES_USER: ${POSTGRES_USER:-sellorita}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sellorita_dev}
     ports:
       - "5432:5432"
     volumes:
@@ -43,7 +43,7 @@ services:
     networks:
       - sellorita-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sellorita -d sellorita_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -54,7 +54,7 @@ services:
     container_name: sellorita-redis
     restart: unless-stopped
     environment:
-      REDIS_PASSWORD: sellorita_dev
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-sellorita_dev}
     command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     ports:
       - "6379:6379"
@@ -75,8 +75,8 @@ services:
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      MINIO_ROOT_USER: sellorita
-      MINIO_ROOT_PASSWORD: sellorita_dev
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sellorita}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-sellorita_dev}
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -108,14 +108,18 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sellorita}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-sellorita_dev}
+      MINIO_BUCKET: ${MINIO_BUCKET:-sellorita-media}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
-        mc alias set local http://minio:9000 sellorita sellorita_dev &&
-        mc mb --ignore-existing local/sellorita-media &&
-        mc version enable local/sellorita-media &&
-        printf '%s\n' '{"Rules":[{"ID":"expire-noncurrent-30d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"ExpiredObjectDeleteMarker":true},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}' | mc ilm rule import local/sellorita-media &&
-        echo "bucket sellorita-media ready"
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+        mc mb --ignore-existing "local/$$MINIO_BUCKET" &&
+        mc version enable "local/$$MINIO_BUCKET" &&
+        printf '%s\n' '{"Rules":[{"ID":"expire-noncurrent-30d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"ExpiredObjectDeleteMarker":true},"NoncurrentVersionExpiration":{"NoncurrentDays":30}}]}' | mc ilm rule import "local/$$MINIO_BUCKET" &&
+        echo "bucket $$MINIO_BUCKET ready"
 
   # --- One-Shot Database Migration Runner ------------------------------------
   migrate:
@@ -128,9 +132,9 @@ services:
       APP_ENV: local
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
-      POSTGRES_DB: sellorita_db
-      POSTGRES_USER: sellorita
-      POSTGRES_PASSWORD: sellorita_dev
+      POSTGRES_DB: ${POSTGRES_DB:-sellorita_db}
+      POSTGRES_USER: ${POSTGRES_USER:-sellorita}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sellorita_dev}
     networks:
       - sellorita-network
     depends_on:
