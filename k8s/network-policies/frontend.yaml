@@ -1,6 +1,7 @@
 # Restrict Frontend (React + Vite Nginx) traffic:
 # - Ingress: only ingress-nginx controller on TCP 80
-# - Egress: deny all outgoing traffic (/api and /sellorita-media are routed directly by Ingress)
+# - Egress: only CoreDNS (53) so nginx resolves its `upstream api-gateway` at startup,
+#   plus api-gateway (8000) in case internal traffic hits /api/ on the frontend Service
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -27,3 +28,23 @@ spec:
       ports:
         - protocol: TCP
           port: 80
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: api-gateway
+      ports:
+        - protocol: TCP
+          port: 8000
